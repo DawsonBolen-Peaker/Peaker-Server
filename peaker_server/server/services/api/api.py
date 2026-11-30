@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -8,6 +8,7 @@ from services.api.claude_search import make_chat_title
 from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_file_data_sp
 from services.api.managerroutes import router as manager_router
 from system.paths import file_path
+from services.Claude.batchApi import submit_to_batch
 
 
 #this whole folder is for api and client services, the other main folder processing will be for processes that automatically run in the background, like scanning and uploading to sharepoint
@@ -95,5 +96,12 @@ def get_file_content_from_sharepoint(sharepoint_id: str):
         raise HTTPException(404)
     return FileResponse(file_path(row), content_disposition_type="inline")
 
+class SubmitToBatchRequest(BaseModel):
+    ids: list[str]
+
+@app.post("/files/batch")
+def submit_files_for_processing(body: SubmitToBatchRequest, bg: BackgroundTasks):
+    bg.add_task(submit_to_batch, file_ids=body.ids)
+    return {"status": "submitting", "count": len(body.ids)}
 
 # the scan manager's routes are in managerroutes.py, under /api/manager (included above)

@@ -34,6 +34,7 @@ from workers.processing.processRequest import process_document
 from system.batchconfig import start_batch, finish_batch
 from system.paths import file_path
 from services.Claude.claude_chunk import is_chunk_request, cut_scan_chunks, save_scan_chunks
+from services.Azure.add_ocr import process_file_intel
 
 # The API allows 100,000 requests / 256 MB per batch. Batches are kept well
 # under that so each upload is quick; a big workload just becomes several
@@ -103,6 +104,19 @@ def submit_to_batch(limit=None, on_event=_no_events, file_ids=None) -> tuple[lis
 
         print(f"Preparing {len(pending)} files for the Batch API. Large workloads are sent as "
               f"several batches of up to {MAX_BATCH_BYTES // (1024 * 1024)} MB each.")
+
+        #I will add a ui guard, but this is just a double check to just run doc intel for any selected files that do not have it
+        needs_ocr = []
+        for f in file_ids:
+            file = get_file(f)
+            if file["ocr_service"] != "doc_intel":
+                needs_ocr.append(f)
+
+        if len(needs_ocr):
+            for f in needs_ocr:
+                process_file_intel(f)
+
+
         ctx = build_context()
         jobs = load_jobs()
         created, sent_files, fallback = [], set(), set()

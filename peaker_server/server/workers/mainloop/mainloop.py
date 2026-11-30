@@ -29,10 +29,17 @@ import time
 from services.Azure.add_ocr import process_files
 from services.SharePoint.sharepoint_manager import sync_to_sharepoint
 from services.SharePoint.searchSharepoint import maybe_check_failed_uploads
+import uvicorn
+import threading
+
+from system.db.dbfunctions.database import WORK_LOCK
+
+_stop = threading.Event()
 
 
 #chunking is kidn of part of db syncing but it is a large very important process within this system so should keep it seperate
 
+#this doesn't do anything for now I was just kind of mapping out the different task flows. Eventually maybe I will log the server status and what it is currently doing 
 job_states = ["claude_batching", "sharepoint_sync", "claude_processing", "doc_intel", "db_syncing", "chunking"]
 
 
@@ -48,55 +55,30 @@ job_states = ["claude_batching", "sharepoint_sync", "claude_processing", "doc_in
 
     #check and see if any files are processed and need to be added to sharepoint
 
+
+#eventually these could be two processing that could be started independantly
+def startSever():
+    uvicorn.run("app.api:app", host="127.0.0.1", port=8000, log_level="info")
+
 def mainLoop():
-    check_batches()
-    sync_to_sharepoint()
+    while not _stop.is_set():
+        if WORK_LOCK.acquire(blocking=False):
+            try:
+                check_batches()
+                sync_to_sharepoint()
+                add_new_items()
+                #process_files() skipping for now, i'll have any batches sent do this first
+            finally:
+                WORK_LOCK.release()
+        else:
+            print("busy")
+        _stop.wait(30)
 
-    while True:
-        #pretty similar to on start
-
-        #check files and folders that need to be uploaded to sharepoint or that failed
-
-        #check claude batches first thing, i think I already do this but then again it may be trying to do so on a seperate thread as is, so I will check the db to see if any are processing, if not continue, else check and see if they are ready, if not then, continue 
-        check_batches()
-
-        #add new items to the db
-        add_new_items()
-
-        #process files with doc intel
-        process_files()
-
-        sync_to_sharepoint()
-
-        #once in a while (every few hours), look on SharePoint for failed uploads that were added by hand
-        try:
-            maybe_check_failed_uploads()
-        except Exception as e:
-            print(f"SharePoint: checking failed uploads didn't work this time - {e}")
-
-        #upload to sharepoint
-        time.sleep(30)
-
-
-
-
-
-    #once all these steps are checked, then wait 30 more seconds
    
+if __name__ == "__main__":
+    def onStart():
+        startSever()
+        threading.Thread(target=mainLoop, daemon=True).start()
 
 
-    
-
-
-
-
-
-
-
-
-def onStart():
-
-#the main loop will handle a lot of stuff this will be mostly to check corrupted processed then decide what to do with them on start, plus anything that needs to be initialized just oncethen this will call main loop
-
-    mainLoop()
 

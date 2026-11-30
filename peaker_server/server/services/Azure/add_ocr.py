@@ -84,10 +84,10 @@ def doc_intel_scan(doc):
 #lets set this every time so we don't have to contantly use pymupdf to read everypage
 
 
-#here pass in a dict array of page#, angle, and 
-MAX_LEFTOVER = 15    # farther than this from a multiple of 90 = flag for review
-TILT_CUTOFF = 10     # ignore leftover tilt smaller than this
-MIN_WORDS = 20       # don't trust the angle on pages with fewer words
+
+MAX_LEFTOVER = 15    
+TILT_CUTOFF = 10     
+MIN_WORDS = 20       
 
 
 def split_angle(angle):
@@ -223,7 +223,6 @@ def process_files():
     if not new_files:
         print("no new files to process")
         return
-
     failed = []
     for f in new_files:
         try:
@@ -234,3 +233,14 @@ def process_files():
 
     if failed:
         print(f"{len(failed)} of {len(new_files)} files failed; see log")
+
+
+
+#this will be for the use case of any files being sent to claude. I will have a ui guard eventually, but basically, we just make sure that the ocr_service is doc intel, if not we run these on them
+
+
+def process_file_intel(f):
+    try:
+        process_and_write(f)
+    except Exception:
+        log.exception("Doc Intel failed for file_id", f["file_id"])
