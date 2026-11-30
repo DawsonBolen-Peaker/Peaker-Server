@@ -21,7 +21,7 @@ def updateFailed():
 def updateNoOcrCols():
     cursor = conn.cursor()
     cursor.execute(
-        "UPDATE files SET ocr_status = ? AND ocr_service = ? WHERE ocr_status = ? AND "
+        "UPDATE files SET ocr_status = ?, ocr_service = ? WHERE ocr_status = ? AND "
     )
 
 
