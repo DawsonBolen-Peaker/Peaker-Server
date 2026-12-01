@@ -1,7 +1,5 @@
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request, Depends
 import os
-import jwt
-from jwt import PyJWKClient, decode
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -22,41 +20,29 @@ from system.db.dbfunctions.queries.queries import (list_file_listings, file_list
                                                    sharepoint_counts)
 STATUSES = (UNSCANNED, SCANNED, IN_PROGRESS, FAILED, DUPLICATE, SKIPPED)
 
-TENANT = os.environ["SHAREPOINT_TENANT_ID"]
-CLIENT = os.environ["PEAKER_DRIVE_CLIENT_ID"] 
-
-# Microsoft's public keys (the library fetches and caches them)
-
-
-
-jwks = PyJWKClient(f"https://login.microsoftonline.com/{TENANT}/discovery/v2.0/keys")
-
-
-def require_auth(authorization: str = Header(...)):
-    token = authorization.removeprefix("Bearer ")
-    key = jwks.get_signing_key_from_jwt(token).key
-    try:
-        claims = decode(token, key, algorithms=["RS256"],
-            audience=[CLIENT, f"api://{CLIENT}"],
-            issuer=f"https://login.microsoftonline.com/{TENANT}/v2.0")
-    except Exception:
-        raise HTTPException(401)
-    if "access_as_user" not in claims.get("scp", "").split():
-        raise HTTPException(403)
-    return claims
-
-
+# Sign-in check for every route (services/api/auth.py). Set AUTH_ENABLED=false in
+# server/.env to turn it off. Missing header -> 401, bad token -> 401, no scope -> 403,
+# and the reason is printed in the server window.
+from services.api.auth import require_user
 
 
 
 #this whole folder is for api and client services, the other main folder processing will be for processes that automatically run in the background, like scanning and uploading to sharepoint
 
-app = FastAPI(title="Peaker Server", dependencies=[Depends(require_auth)])
+app = FastAPI(title="Peaker Server", dependencies=[Depends(require_user)])
 
 
-
-# the Vite dev server
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allow_methods=["GET", "POST", "DELETE"], allow_headers=["*"])
+# The client's axios instance calls this server directly (VITE_API_URL), not through the
+# Vite proxy, so the browser checks CORS: Authorization has to be allowed by name, and the
+# range headers exposed so pdf.js can read them. CORS_ORIGINS adds more origins, comma separated.
+CORS_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"] + \
+    [o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()]
+app.add_middleware(CORSMiddleware,
+                   allow_origins=CORS_ORIGINS,
+                   allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+                   allow_headers=["Authorization", "Content-Type", "Range"],
+                   expose_headers=["Accept-Ranges", "Content-Range", "Content-Length", "Content-Disposition"],
+                   max_age=600)
 
 # scan manager routes: /api/manager/files, /api/manager/files/{file_id}, /api/manager/folders, /api/manager/status
 app.include_router(manager_router)
