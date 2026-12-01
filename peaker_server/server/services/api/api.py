@@ -1,4 +1,7 @@
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request, Depends
+import os
+import jwt
+from jwt import PyJWKClient, decode
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -11,20 +14,46 @@ from system.paths import file_path
 from services.Claude.batchApi import submit_to_batch
 from services.api.fileroutes import get_file_data_display
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Header
 
 from system.db.dbfunctions.database import (UNSCANNED, SCANNED, IN_PROGRESS, FAILED, DUPLICATE, SKIPPED,
                                             status_counts)
 from system.db.dbfunctions.queries.queries import (list_file_listings, file_listing, list_folders,
                                                    sharepoint_counts)
-
 STATUSES = (UNSCANNED, SCANNED, IN_PROGRESS, FAILED, DUPLICATE, SKIPPED)
+
+TENANT = os.environ["SHAREPOINT_TENANT_ID"]
+CLIENT = os.environ["PEAKER_DRIVE_CLIENT_ID"] 
+
+# Microsoft's public keys (the library fetches and caches them)
+
+
+
+jwks = PyJWKClient(f"https://login.microsoftonline.com/{TENANT}/discovery/v2.0/keys")
+
+
+def require_auth(authorization: str = Header(...)):
+    token = authorization.removeprefix("Bearer ")
+    key = jwks.get_signing_key_from_jwt(token).key
+    try:
+        claims = decode(token, key, algorithms=["RS256"],
+            audience=[CLIENT, f"api://{CLIENT}"],
+            issuer=f"https://login.microsoftonline.com/{TENANT}/v2.0")
+    except Exception:
+        raise HTTPException(401)
+    if "access_as_user" not in claims.get("scp", "").split():
+        raise HTTPException(403)
+    return claims
+
+
 
 
 
 #this whole folder is for api and client services, the other main folder processing will be for processes that automatically run in the background, like scanning and uploading to sharepoint
 
-app = FastAPI(title="Peaker Server")
+app = FastAPI(title="Peaker Server", dependencies=[Depends(require_auth)])
+
+
 
 # the Vite dev server
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allow_methods=["GET", "POST", "DELETE"], allow_headers=["*"])

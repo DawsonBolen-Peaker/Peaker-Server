@@ -11,6 +11,9 @@ from services.Claude.claude_chunk import (SCAN_PROMPT_SECTION, scan_tool_propert
                                render_numbered, strip_line_numbers)
 
 
+from workers.processing.ocr import OCR_TYPES
+
+
 MODEL = "claude-opus-5-5"
 
 # claude-haiku-5-5
@@ -190,7 +193,7 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".gif": "image/gif", ".webp": "image/webp"}
 TEXT_TYPES = {".txt", ".md", ".csv", ".json", ".xml", ".html"}
 SUPPORTED_TYPES = {".pdf", *IMAGE_TYPES, *TEXT_TYPES}
-from workers.processing.ocr import OCR_TYPES      # read locally first (see processing/ocr.py)
+    # read locally first (see processing/ocr.py)
 
 # Used only when the config list files are missing or empty.
 DEFAULT_DOC_TYPES = ["work procedure", "customer info", "product spec", "part info", "financial record", "drawing"]
