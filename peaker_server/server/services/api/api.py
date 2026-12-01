@@ -9,6 +9,17 @@ from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, 
 from services.api.managerroutes import router as manager_router
 from system.paths import file_path
 from services.Claude.batchApi import submit_to_batch
+from services.api.fileroutes import get_file_data_display
+
+from fastapi import APIRouter, HTTPException, Query
+
+from system.db.dbfunctions.database import (UNSCANNED, SCANNED, IN_PROGRESS, FAILED, DUPLICATE, SKIPPED,
+                                            status_counts)
+from system.db.dbfunctions.queries.queries import (list_file_listings, file_listing, list_folders,
+                                                   sharepoint_counts)
+
+STATUSES = (UNSCANNED, SCANNED, IN_PROGRESS, FAILED, DUPLICATE, SKIPPED)
+
 
 
 #this whole folder is for api and client services, the other main folder processing will be for processes that automatically run in the background, like scanning and uploading to sharepoint
@@ -104,4 +115,65 @@ def submit_files_for_processing(body: SubmitToBatchRequest, bg: BackgroundTasks)
     bg.add_task(submit_to_batch, file_ids=body.ids)
     return {"status": "submitting", "count": len(body.ids)}
 
+
+@app.get("/files/display/{file_id}")
+def get_file_for_preview(file_id: str):
+    row = get_file_data_display(file_id)
+    if not row:
+        raise HTTPException(404, f"No file with sharepoint id {file_id}")
+    fp = file_path(row)
+    if not fp.is_file():
+        raise HTTPException(404, f"File is missing on disk: {fp.name}")
+    return FileResponse(fp, media_type="application/pdf", content_disposition_type="inline")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 # the scan manager's routes are in managerroutes.py, under /api/manager (included above)
+
+
+@app.get("/manager/files")
+def get_files(status: str | None = Query(None, description=f"one of: {', '.join(STATUSES)}"),
+              folder: str | None = Query(None, description="folder relpath, \"\" for the root"),
+              on_sharepoint: bool | None = None,
+              search: str | None = Query(None, description="part of the file name"),
+              limit: int | None = Query(None, ge=1, description="leave out for every file"),
+              offset: int = Query(0, ge=0),
+              root: str | None = Query(None, description="root folder name, e.g. Locomotive_Scans")):
+    """Files on the network folder with their processing and SharePoint status."""
+    if status is not None and status not in STATUSES:
+        raise HTTPException(400, f"Unknown status {status!r}; use one of {list(STATUSES)}")
+    return list_file_listings(status, folder, on_sharepoint, search, limit, offset, root_folder=root)
+
+
+@app.get("/manager/files/{file_id}")
+def get_file(file_id: str):
+    """One file by its uuid."""
+    row = file_listing(file_id)
+    if row is None:
+        raise HTTPException(404, f"No file with id {file_id}")
+    return row
+
+
+@app.get("/manager/folders")
+def get_folders():
+    """Folders on the network folder (every root) with their SharePoint status."""
+    return list_folders()
+
+
+@app.get("/manager/status")
+def get_status():
+    """Counts for a dashboard: files per processing status, and SharePoint progress."""
+    return {"files": status_counts(), "sharepoint": sharepoint_counts()}

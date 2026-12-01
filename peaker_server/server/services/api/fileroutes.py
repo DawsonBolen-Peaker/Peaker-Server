@@ -65,6 +65,43 @@ def get_file_data_sp(sharepoint_id: str):
                             (sharepoint_id,)).fetchone()
 
 
+
+def get_file_data_display(file_id: str):
+    with closing(sqlite3.connect(_db_path())) as conn:
+        conn.row_factory = sqlite3.Row
+        return conn.execute("SELECT relpath, root_folder, current_name FROM files WHERE sharepoint_id = ?",
+                            (file_id,)).fetchone()
+
+
+
+#this will basically be my new initial load call. Then I will need a new folder call
+# we get their department. Since my department info is not perfect may need some if's here in order to make it work with whatever role data is in the ms graph for each user
+def seperate_departments(d):
+    departments = []
+    parts = d.split(";")
+    for p in parts:
+        departments.append(p.strip())
+    return departments
+
+#then somehow get recent files. then in the query we will have to append anything that we need from sharepoint. Definitely the url to the item in sharepoint. The thumbnail, and probably download url, even though i don't use it as much i think i still do for file downloads plus that lets us track number of downloads easier
+
+def new_initial_load():
+    #Actually I take a lot of this back, let's just load around 200 at a time like before but 
+    num_rows = 0
+    target_rows = 200
+    with closing(sqlite3.connect(_db_path())) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT * FROM file WHERE sharepoint_id IS NOT NULL"
+        ).fetchall()
+
+
+
+
+#Actually i may just be able to use this one rn
+
+
+
 # def get_file_blob(uuid: str, spid: str):
 #     path = ''
 #     with closing(sqlite3.connect(_db_path())) as conn:

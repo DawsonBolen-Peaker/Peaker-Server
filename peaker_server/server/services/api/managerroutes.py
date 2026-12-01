@@ -15,18 +15,18 @@ STATUSES = (UNSCANNED, SCANNED, IN_PROGRESS, FAILED, DUPLICATE, SKIPPED)
 router = APIRouter(prefix="/api/manager", tags=["manager"])
 
 
-@router.get("/files")
-def get_files(status: str | None = Query(None, description=f"one of: {', '.join(STATUSES)}"),
-              folder: str | None = Query(None, description="folder relpath, \"\" for the root"),
-              on_sharepoint: bool | None = None,
-              search: str | None = Query(None, description="part of the file name"),
-              limit: int | None = Query(None, ge=1, description="leave out for every file"),
-              offset: int = Query(0, ge=0),
-              root: str | None = Query(None, description="root folder name, e.g. Locomotive_Scans")):
-    """Files on the network folder with their processing and SharePoint status."""
-    if status is not None and status not in STATUSES:
-        raise HTTPException(400, f"Unknown status {status!r}; use one of {list(STATUSES)}")
-    return list_file_listings(status, folder, on_sharepoint, search, limit, offset, root_folder=root)
+# @router.get("/files")
+# def get_files(status: str | None = Query(None, description=f"one of: {', '.join(STATUSES)}"),
+#               folder: str | None = Query(None, description="folder relpath, \"\" for the root"),
+#               on_sharepoint: bool | None = None,
+#               search: str | None = Query(None, description="part of the file name"),
+#               limit: int | None = Query(None, ge=1, description="leave out for every file"),
+#               offset: int = Query(0, ge=0),
+#               root: str | None = Query(None, description="root folder name, e.g. Locomotive_Scans")):
+#     """Files on the network folder with their processing and SharePoint status."""
+#     if status is not None and status not in STATUSES:
+#         raise HTTPException(400, f"Unknown status {status!r}; use one of {list(STATUSES)}")
+#     return list_file_listings(status, folder, on_sharepoint, search, limit, offset, root_folder=root)
 
 
 @router.get("/files/{file_id}")
