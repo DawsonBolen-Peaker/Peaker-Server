@@ -8,11 +8,11 @@ if getattr(sys, "frozen", False):
     ENV_PATH = APP_DIR / ".env"
     SERVER_DIR = APP_DIR
 else:
-    # Development: .env inside server/
+    # Development: .env in the repo's top folder (the folder main.py is in)
     SERVER_DIR = Path(__file__).resolve().parent.parent
     ENV_PATH = SERVER_DIR / ".env"
 
-load_dotenv(Path((__file__).resolve().parent() / ".env"), override=True)
+load_dotenv(ENV_PATH, override=True)
 
 NETWORK_IP = os.environ.get("NETWORK_IP")
 
@@ -40,8 +40,8 @@ PRODUCT_LIB_DIR = Path(rf"\\{NETWORK_IP}\PSIMain\Distribution\Product Info Libra
 
 DB_PATH = DB_DIR / "docs.db"
 CONFIG_PATH = DB_DIR / "config.json"
-DEFAULT_CONFIG_PATH = SERVER_DIR.parent / "config" / "default.json"
-LEGACY_CSV_PATH = SERVER_DIR.parent / "config" / "tree.csv"
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent / "db" / "config.default.json"
+LEGACY_CSV_PATH = SERVER_DIR / "config" / "tree.csv"
 
 # Top folders files come from. Every one of them is flattened onto the same
 # SharePoint folder (the roots themselves aren't on SharePoint), and a file's or

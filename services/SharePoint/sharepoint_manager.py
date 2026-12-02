@@ -3,7 +3,7 @@ import asyncio, json, os, sys, threading
 from pathlib import Path
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))     # server/
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))     # repo top folder
 
 from system.db.dbfunctions.database import get_folder, sharepoint_owner
 from system.db.dbfunctions.helpers import is_top_level

@@ -1,6 +1,6 @@
 """Why is a file in the state it's in? Prints everything docs.db knows about it.
 
-    python server/check_file.py 170          (a file_id, or part of a file name)
+    python check_file.py 170          (a file_id, or part of a file name)
 """
 import json, sys
 from system.db.dbfunctions.database import connect, get_meta

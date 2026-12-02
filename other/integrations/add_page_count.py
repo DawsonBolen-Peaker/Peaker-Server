@@ -1,8 +1,8 @@
 """Run once: add files.page_count and fill it in for every PDF, then write the
-total to totalpagecount.txt (next to the server folder). Close the app first so
-docs.db isn't locked. From the Doc-Server folder:
+total to totalpagecount.txt (in the repo's top folder). Close the app first so
+docs.db isn't locked. From the Peaker-Server folder:
 
-    python server/integrations/add_page_count.py
+    python other/integrations/add_page_count.py
 
 Running it again is safe; it just recounts.
 """
@@ -10,8 +10,8 @@ import sys
 from pathlib import Path
 
 # Python only looks for imports next to the script being run (integrations/),
-# so add server/ before importing system / db from it.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# so add the repo's top folder before importing system from it.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from pypdf import PdfReader
 from system.db.dbfunctions.database import connect

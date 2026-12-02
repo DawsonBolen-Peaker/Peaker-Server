@@ -16,9 +16,9 @@ from dotenv import load_dotenv
 import json, re
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))     # server/
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))     # repo top folder
 
-load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=True)     # server/.env
+load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=True)     # .env in the repo's top folder
 
 def _db_path() -> Path:
     r"""docs.db on the network share. DOCS_DB_DIR wins if set; otherwise the db folder
@@ -29,7 +29,7 @@ def _db_path() -> Path:
     if not root and os.environ.get("NETWORK_IP", "").strip():
         root = rf"\\{os.environ['NETWORK_IP'].strip()}\PSIMain\PSI_Files"
     if not root:
-        raise RuntimeError("Set NETWORK_ROOT (or NETWORK_IP / DOCS_DB_DIR) in server/.env")
+        raise RuntimeError("Set NETWORK_ROOT (or NETWORK_IP / DOCS_DB_DIR) in .env")
     for folder in ("doc_db", "docs_db"):
         path = Path(root) / folder / "docs.db"
         if path.exists():

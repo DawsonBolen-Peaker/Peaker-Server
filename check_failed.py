@@ -1,4 +1,4 @@
-"""Find failed (or requeued) files that were actually processed. From server/:
+"""Find failed (or requeued) files that were actually processed. From the Peaker-Server folder:
 
     python check_failed.py           # dry run: prints what it finds
     python check_failed.py --apply   # marks those files scanned in docs.db

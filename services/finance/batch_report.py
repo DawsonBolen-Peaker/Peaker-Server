@@ -1,7 +1,7 @@
 """What each run sent to Claude and what it cost. From the Doc-Server folder:
 
-    python server/finance/batch_report.py            # every run
-    python server/finance/batch_report.py --csv      # also save batch_costs.csv next to the server folder
+    python services/finance/batch_report.py            # every run
+    python services/finance/batch_report.py --csv      # also save batch_costs.csv in the repo's top folder
 
 Token counts are what the API reported for each request; cost_usd is worked out
 from them with the list prices in api/claudeAgent.PRICES (see finance/usage.py).
@@ -10,7 +10,7 @@ Runs from before this tracking was added show zeros.
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))     # server/, so db / system import
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))     # repo top folder, so system imports
 
 from system.db.dbfunctions.database import connect
 from system.db.dbfunctions.batches import batch_costs

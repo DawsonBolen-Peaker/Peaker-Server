@@ -17,9 +17,9 @@ except ImportError:
 
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))     # repo top folder
 
-LOG_FILE = "claude_usage_log.csv"
+LOG_FILE = Path(__file__).resolve().parents[2] / "claude_usage_log.csv"
 COLUMNS = ["timestamp", "job_id", "run_type", "model", "total_pages",
            "image_pages", "failed_pages", "input_tokens", "output_tokens", "notes"]
 

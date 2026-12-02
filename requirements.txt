@@ -15,3 +15,6 @@ onnxruntime
 truststore
 rapidocr_onnxruntime
 PyJWT[crypto]>=2.8
+fastapi
+uvicorn
+azure-ai-documentintelligence

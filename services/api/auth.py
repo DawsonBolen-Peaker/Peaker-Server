@@ -4,7 +4,7 @@ The client signs in with MSAL and sends an access token for
 api://<client id>/access_as_user as "Authorization: Bearer <token>".
 require_user checks that token and returns its claims.
 
-Settings (server/.env):
+Settings (.env in the repo's top folder):
     AUTH_ENABLED            true (default) / false. false lets every request through,
                             for demos or when Entra is acting up.
     PEAKER_DRIVE_CLIENT_ID  the client app's id (API_CLIENT_ID or CLIENT_ID also work)
@@ -19,7 +19,7 @@ import os
 import jwt
 from fastapi import Header, HTTPException, Request
 
-import system.paths  # noqa: F401  loads server/.env before the settings below are read
+import system.paths  # noqa: F401  loads .env before the settings below are read
 
 log = logging.getLogger("peaker.auth")
 if not log.handlers:
@@ -55,7 +55,7 @@ _jwks = None
 if AUTH_ENABLED:
     if not CLIENT or not TENANT:
         raise RuntimeError("Auth is on (AUTH_ENABLED) but PEAKER_DRIVE_CLIENT_ID or SHAREPOINT_TENANT_ID "
-                           "isn't set in server/.env. Set them, or set AUTH_ENABLED=false.")
+                           "isn't set in .env. Set them, or set AUTH_ENABLED=false.")
     # the work network inspects TLS, so use Windows' certificate store for fetching the keys
     try:
         import truststore

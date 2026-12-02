@@ -5,7 +5,7 @@ from pathlib import Path
 
 if __name__ == "__main__":
     import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))     # server/
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))     # repo top folder
 
 import numpy as np
 import pymupdf as pmdf
@@ -257,7 +257,8 @@ def _summary(name: str, pages: list[dict]) -> str:
 def ocr_document(path, file_id: str) -> list[dict]:
     """A file's pages from docs.db, reading the file first if it hasn't been
     (or has changed since). Used when a file is sent before ocr_unscanned got to it."""
-    from db.database import get_pages, save_pages
+    from system.db.dbfunctions.queries.queries import get_pages
+    from system.db.dbfunctions.files import save_pages
     path = Path(path)
     with _file_locks_lock:
         lock = _file_locks.setdefault(file_id, threading.Lock())
@@ -273,7 +274,7 @@ def ocr_document(path, file_id: str) -> list[dict]:
 
 def load_pages(file_id: str) -> list[dict] | None:
     """A file's pages as stored, for the rebuild."""
-    from db.database import get_pages
+    from system.db.dbfunctions.queries.queries import get_pages
     return get_pages(file_id)
 
 
@@ -301,7 +302,8 @@ def ocr_unscanned(on_progress=_no_progress, workers: int = OCR_WORKERS) -> tuple
     files at a time in separate processes, and store the pages in docs.db.
     Returns (files read, files that could not be read). Safe to call again
     while it runs: the second call waits, then finds nothing left to do."""
-    from db.database import files_for_ocr, save_pages
+    from system.db.dbfunctions.database import files_for_ocr
+    from system.db.dbfunctions.files import save_pages
     from system.paths import file_path
     with _run_lock:
         todo = []

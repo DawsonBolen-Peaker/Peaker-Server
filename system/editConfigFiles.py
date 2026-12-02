@@ -2,7 +2,7 @@
 
     {"doc_types": [...], "departments": [...], "manufacturers": [...], "categories": [...]}
 
-The first run copies server/db/config.default.json there. New categories
+The first run copies system/db/config.default.json there. New categories
 Claude comes up with are added to "categories" automatically.
 """
 import json, os, shutil, threading

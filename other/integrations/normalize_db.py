@@ -1,8 +1,8 @@
 """Run once: clean up the OCR columns and fill in root_folder. Back up docs.db first.
-From server/:
+From the Peaker-Server folder:
 
-    python integrations/normalize_db.py           # dry run: prints what it would change
-    python integrations/normalize_db.py --apply   # writes to docs.db
+    python other/integrations/normalize_db.py           # dry run: prints what it would change
+    python other/integrations/normalize_db.py --apply   # writes to docs.db
 
 What it sets:
   ocr_status / ocr_service  every file Claude fully processed (status 'scanned',
@@ -20,7 +20,7 @@ you can see the check now gets them right. Running it again is safe.
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # so db / system import from server/
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # so system imports from the repo's top folder
 from system.db.dbfunctions.database import connect, OCR_SCANNED, OCR_BY_SCANNER, OCR_BY_CLAUDE, SCANNED
 from system.db.dbfunctions.files import ocr_status_of
 from system.paths import DB_PATH, DOCUMENTS_DIR

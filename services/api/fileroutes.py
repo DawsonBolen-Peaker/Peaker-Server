@@ -2,8 +2,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-# server/ is the import root (main.py runs "app.api:app" from there), so every import
-# inside app/ starts with "app.", the same as api.py and claude_search.py
+# The repo's top folder is the import root (main.py runs "services.api.api:app" from there),
+# so imports start at services. / system. / workers.
 from services.api.search import _db_path
 
 
