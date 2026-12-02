@@ -12,7 +12,7 @@ else:
     SERVER_DIR = Path(__file__).resolve().parent.parent
     ENV_PATH = SERVER_DIR / ".env"
 
-load_dotenv(ENV_PATH, override=True)
+load_dotenv(Path((__file__).resolve().parent() / ".env"), override=True)
 
 NETWORK_IP = os.environ.get("NETWORK_IP")
 
