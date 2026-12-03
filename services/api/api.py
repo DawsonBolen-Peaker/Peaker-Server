@@ -6,8 +6,7 @@ from pydantic import BaseModel
 from services.api.search import search
 from services.api.claude_search_w_tool import ask_claude, MODEL as DEFAULT_MODEL
 from services.api.claude_search import make_chat_title
-from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_file_data_sp
-from services.api.managerroutes import router as manager_router
+from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_file_data_sp, get_duplicate_pair
 from system.paths import file_path
 from services.Claude.batchApi import submit_to_batch
 from services.api.fileroutes import get_file_data_display
@@ -45,7 +44,7 @@ app.add_middleware(CORSMiddleware,
                    max_age=600)
 
 # scan manager routes: /api/manager/files, /api/manager/files/{file_id}, /api/manager/folders, /api/manager/status
-app.include_router(manager_router)
+
 
 
 # @app.get("/files/{file_id}/content")
@@ -146,21 +145,7 @@ def get_file_for_preview(file_id: str):
 
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-# the scan manager's routes are in managerroutes.py, under /api/manager (included above)
-
+# Scan Manager Routes
 
 @app.get("/manager/files")
 def get_files(status: str | None = Query(None, description=f"one of: {', '.join(STATUSES)}"),
@@ -205,3 +190,12 @@ def get_folders():
 def get_status():
     """Counts for a dashboard: files per processing status, and SharePoint progress."""
     return {"files": status_counts(), "sharepoint": sharepoint_counts()}
+
+
+
+@app.get("/manager/duplicates/{file_id}")
+def get_duplicates(file_id):
+   duplicates = get_duplicate_pair(file_id)
+   return duplicates
+
+   
