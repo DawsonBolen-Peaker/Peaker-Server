@@ -136,6 +136,22 @@ def file_listing(file_id: str):
     return dict(row) if row else None
 
 
+def duplicate_listings(file_id: str) -> list[dict] | None:
+    """The other files with the same content (sha256) as this one (by uuid), in the
+    list_file_listings shape. A duplicate gets its original, an original its copies.
+    None when there is no file with that uuid."""
+    with connect() as conn:
+        row = conn.execute("SELECT file_id, sha256 FROM files WHERE uuid = ?", (file_id,)).fetchone()
+        if row is None:
+            return None
+        if not row["sha256"]:
+            return []
+        return [dict(r) for r in conn.execute(
+            f"SELECT {LISTING_COLUMNS} FROM files f LEFT JOIN folders d ON d.folder_id = f.folder_id"
+            " WHERE f.sha256 = ? AND f.file_id != ? ORDER BY f.added_at, f.root_folder, f.relpath",
+            (row["sha256"], row["file_id"]))]
+
+
 def list_folders() -> list[dict]:
     """Every folder with its SharePoint status and whether it holds unscanned files."""
     with connect() as conn:

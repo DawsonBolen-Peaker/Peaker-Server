@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Query, Header
 from system.db.dbfunctions.database import (UNSCANNED, SCANNED, IN_PROGRESS, FAILED, DUPLICATE, SKIPPED,
                                             status_counts)
 from system.db.dbfunctions.queries.queries import (list_file_listings, file_listing, list_folders,
-                                                   sharepoint_counts)
+                                                   sharepoint_counts, duplicate_listings)
 STATUSES = (UNSCANNED, SCANNED, IN_PROGRESS, FAILED, DUPLICATE, SKIPPED)
 
 # Sign-in check for every route (services/api/auth.py). Set AUTH_ENABLED=false in
@@ -113,7 +113,10 @@ def get_file_content(file_id: str):
     row = get_file_data(file_id)
     if not row:
         raise HTTPException(404)
-    return FileResponse(file_path(row), content_disposition_type="inline")
+    fp = file_path(row)
+    if not fp.is_file():
+        raise HTTPException(404, f"File is missing on disk: {fp.name}")
+    return FileResponse(fp, content_disposition_type="inline")
 
 @app.get("/files/sharepoint/{sharepoint_id}/content")
 def get_file_content_from_sharepoint(sharepoint_id: str):
@@ -180,6 +183,16 @@ def get_file(file_id: str):
     if row is None:
         raise HTTPException(404, f"No file with id {file_id}")
     return row
+
+
+@app.get("/manager/files/{file_id}/duplicates")
+def get_file_duplicates(file_id: str):
+    """Other files with the same content as this one (same sha256), for the scan
+    manager's duplicate preview: a duplicate gets its original, an original its copies."""
+    rows = duplicate_listings(file_id)
+    if rows is None:
+        raise HTTPException(404, f"No file with id {file_id}")
+    return rows
 
 
 @app.get("/manager/folders")
