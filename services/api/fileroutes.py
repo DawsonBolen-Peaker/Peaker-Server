@@ -5,6 +5,7 @@ from pathlib import Path
 # The repo's top folder is the import root (main.py runs "services.api.api:app" from there),
 # so imports start at services. / system. / workers.
 from services.api.search import _db_path
+from system.db.dbfunctions.queries.queries import LISTING_COLUMNS
 
 
 def get_file_data_from_chunk_id(chunk_uuid: str) -> dict | None:
@@ -109,9 +110,13 @@ def get_duplicate_pair(file_id: str):
         if row is None or row["sha256"] is None:
             return []
 
+        # the same shape as /manager/files (id, name, relpath, ...), so the client's
+        # PSIDocument fields work. SELECT * gave uuid/current_name, so doc.id was undefined
+        # and the preview asked for /files/undefined/content. The clicked file comes first
         rows = conn.execute(
-            "SELECT * FROM files WHERE sha256 = ?",
-            (row["sha256"],),
+            f"SELECT {LISTING_COLUMNS} FROM files f LEFT JOIN folders d ON d.folder_id = f.folder_id"
+            " WHERE f.sha256 = ? ORDER BY f.uuid = ? DESC, f.added_at, f.relpath",
+            (row["sha256"], file_id),
         ).fetchall()
 
         return [dict(r) for r in rows]
