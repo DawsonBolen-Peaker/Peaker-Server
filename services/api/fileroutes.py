@@ -96,6 +96,28 @@ def new_initial_load():
         ).fetchall()
 
 
+#this actually uses uuid
+def get_duplicate_pair(file_id: str):
+    with closing(sqlite3.connect(_db_path())) as conn:
+        conn.row_factory = sqlite3.Row
+
+        row = conn.execute(
+            "SELECT sha256 FROM files WHERE uuid = ?",  # use whichever column matches doc.id
+            (file_id,),
+        ).fetchone()
+
+        if row is None or row["sha256"] is None:
+            return []
+
+        rows = conn.execute(
+            "SELECT * FROM files WHERE sha256 = ?",
+            (row["sha256"],),
+        ).fetchall()
+
+        return [dict(r) for r in rows]
+
+    
+
 
 
 #Actually i may just be able to use this one rn
