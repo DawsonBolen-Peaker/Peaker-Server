@@ -34,7 +34,7 @@ def folder_id_for(conn, relpath: str, root_folder: str = MAIN_ROOT):
 
 
 
-def add_folder(conn, relpath: str, root_folder: str = MAIN_ROOT) -> None:
+def add_folder(conn, relpath: str, root_folder: str = MAIN_ROOT, root_folder_id: int | None = None) -> None:
     """Add a folder. A top-level folder whose name another top-level folder or
     file already has on SharePoint gets a different SharePoint name; the folder
     itself (and every relpath under it) keeps its real name."""
@@ -45,9 +45,10 @@ def add_folder(conn, relpath: str, root_folder: str = MAIN_ROOT) -> None:
         if sharepoint_name != name:
             print(f"Folder {root_folder}/{relpath}: another root already has a top-level {name!r},"
                   f" so on SharePoint it is called {sharepoint_name!r}")
-    conn.execute("INSERT OR IGNORE INTO folders (relpath, name, parent_id, root_folder, sharepoint_name)"
-                 " VALUES (?, ?, ?, ?, ?)",
-                 (relpath, name, folder_id_for(conn, relpath, root_folder), root_folder, sharepoint_name))
+    conn.execute("INSERT OR IGNORE INTO folders (relpath, name, parent_id, root_folder, root_folder_id, sharepoint_name)"
+                 " VALUES (?, ?, ?, ?, ?, ?)",
+                 (relpath, name, folder_id_for(conn, relpath, root_folder), root_folder, root_folder_id,
+                  sharepoint_name))
 
 
 
@@ -91,9 +92,9 @@ def top_level_names_for_folder(folder_id: int) -> set:
         return sharepoint_top_level_names(conn, not_folder_id=folder_id)
 
 
-def get_root_folders():
+def get_root_folders() -> list[dict]:
     with connect() as conn:
-        return conn.execute("SELECT * FROM root_folders")
+        return [dict(r) for r in conn.execute("SELECT * FROM root_folders ORDER BY id")]
 
 
 #returns the root after the ip. I shouldn't need to change any root data on files or folders
@@ -105,8 +106,7 @@ def get_root_info(p: Path):
 #returns just the name
 #from passed in root or even full path works here
 def get_root_name(r: str):
-    last_slash = r.rfind("\\")
-    return r.split(last_slash, 1)[1]
+    return str(r).replace("/", "\\").rstrip("\\").rsplit("\\", 1)[-1]
 
 #when someone tries to add a root folder that is a parent of an existing root or roots
 def is_parent_of_root(r: Path):
@@ -154,8 +154,10 @@ def add_root_folder(p: Path, strictness: int):
             if root['relpath'] == rel_path:
                 print("already is a root")
                 return
-        conn.execute("INSERT OR IGNORE INTO root_folders (relpath, strictness, name) VALUES (?, ?)",
+        conn.execute("INSERT OR IGNORE INTO root_folders (relpath, strictness, root_name) VALUES (?, ?, ?)",
                      (rel_path, strictness, get_root_name(rel_path)))
+    from system.db.dbfunctions.roots import refresh_roots
+    refresh_roots()
 
 
 

@@ -6,12 +6,13 @@ from system.paths import file_path
 from system.editConfigFiles import config_list
 from system.db.dbfunctions.database import load_folders, MAIN_ROOT
 from system.db.dbfunctions.helpers import is_scanner_default_name
+from system.db.dbfunctions import roots as root_rules
 from services.finance.usage import usage_of, take_usage
 from services.Claude.claude_chunk import (SCAN_PROMPT_SECTION, scan_tool_property, scan_lines,
                                render_numbered, strip_line_numbers)
 
 
-from workers.processing.ocr import OCR_TYPES
+from workers.processing.ocr import OCR_TYPES, IMAGE_PAGE_TYPES, TEXT_EXTRACT_TYPES
 
 
 MODEL = "claude-opus-5-5"
@@ -63,7 +64,8 @@ INPUTS (supplied with every request)
 - An image of each page whose OCR scored poorly (under 75), labelled "Image of page N". These are usually drawings and diagrams, but can be poor scans, handwriting, sideways pages or blank pages. Pages above 75 are sent as text only.
 - For a long document, one page range at a time.
 - current_folder and parent_folder: where the file sits now ("root" if at the top).
-- rename_allowed and move_allowed: whether the calling code will use your suggested_filename and destination_folder for this file (see NAMING and FOLDER PLACEMENT).
+- rename_allowed and move_allowed: whether the calling code will use your suggested_filename and destination_folder for this file (see NAMING and FOLDER PLACEMENT). They come from the strictness of the root folder the file is in: a strict root (strictness 3) never allows either, so its files keep their name and place no matter what you suggest.
+- file_type: the file's extension. Files that are not PDFs or images (Word, Excel, PowerPoint, text) come as extracted text only; see OTHER FILE TYPES.
 - folder_list: every existing folder and its structure.
 - existing_categories: the current category vocabulary.
 - known_manufacturers: the preferred spelling for equipment manufacturers.
@@ -113,11 +115,20 @@ NAMING
 =====================================================================
 FOLDER PLACEMENT
 =====================================================================
-- When move_allowed is no, set destination_folder to NONE: the file stays where it is (files outside the main scan folder are never moved).
+- When move_allowed is no, set destination_folder to NONE: the file stays where it is (files in strict root folders, and files already inside a folder, are never moved). Do not suggest a new folder or a rename in flags for these either.
 - If move_allowed is yes (the file is at the top of the main scan folder), choose the best destination from folder_list. Use the exact folder path as listed.
 - Never invent a folder. If nothing fits, set destination_folder to NONE, and put your suggested new folder name in flags.
 - If the file is already in a folder, leave it there unless it is clearly wrong; if you think it is wrong, flag it with a reason instead of moving it.
 - The current folder and parent folder names are context for what the file is about (a customer, a project, an engine family). Use them when choosing categories and keywords, but only as INFERRED evidence.
+
+=====================================================================
+OTHER FILE TYPES (Word, Excel, PowerPoint, text, images)
+=====================================================================
+- A Word, Excel, PowerPoint or text file comes as its extracted text only, no images: one [[Page N]] block per sheet (Excel), per slide (PowerPoint), or per stretch of text (Word, text files). The page markers are not real printed pages.
+- Leave blank_pages, rotations, crop_pages, page_text and ocr_ok_pages empty for these files; there are no page images to judge.
+- Chunk the text into search_chunks as usual, covering every numbered line.
+- If there is no text, or the text is too little or too poor to tell what the file is about (an old .doc/.xls/.ppt that could not be read, a spreadsheet of bare numbers, an image with no readable text), say plainly what the file appears to be from its name, folder, type and whatever text there is: put that in summary, and still return one search chunk covering every line, with a section_title and summary that describe the file. Mark anything you infer this way as inferred, and add a flag saying the file had little or no readable text.
+- An image file (photo, scan saved as JPG/PNG/TIFF) is handled like a scanned page: describe it the same way as a "visual" page.
 
 =====================================================================
 METADATA
@@ -192,7 +203,7 @@ Call the record_scan tool exactly once with the result; its schema is the output
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".gif": "image/gif", ".webp": "image/webp"}
 TEXT_TYPES = {".txt", ".md", ".csv", ".json", ".xml", ".html"}
-SUPPORTED_TYPES = {".pdf", *IMAGE_TYPES, *TEXT_TYPES}
+SUPPORTED_TYPES = {".pdf", *IMAGE_TYPES, *TEXT_TYPES, *OCR_TYPES}
     # read locally first (see processing/ocr.py)
 
 # Used only when the config list files are missing or empty.
@@ -225,12 +236,26 @@ def file_block(path: Path) -> dict:
 
 # ---------- chunking ----------
 
+def page_total(path) -> int:
+    """Pages a file is sent as: a PDF's pages, an image's frames, or a
+    Word/Excel/PowerPoint/text file's text pages (workers/processing/textExtract.py)."""
+    path = Path(path)
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        return len(PdfReader(str(path)).pages)
+    if ext in TEXT_EXTRACT_TYPES:
+        from workers.processing.textExtract import page_count
+        return page_count(path)
+    if ext in IMAGE_PAGE_TYPES:
+        import pymupdf
+        with pymupdf.open(str(path)) as doc:
+            return max(1, doc.page_count)
+    return 1
+
+
 def count_chunks(path: Path) -> int:
     """How many requests this file will take."""
-    path = Path(path)
-    if path.suffix.lower() != ".pdf":
-        return 1
-    return max(1, math.ceil(len(PdfReader(str(path)).pages) / MAX_PAGES_PER_CHUNK))
+    return max(1, math.ceil(page_total(path) / MAX_PAGES_PER_CHUNK))
 
 
 def plan_chunks(path: Path, work_dir: Path) -> list[tuple[Path, int, int]]:
@@ -241,11 +266,11 @@ def plan_chunks(path: Path, work_dir: Path) -> list[tuple[Path, int, int]]:
     ext = path.suffix.lower()
     if ext not in SUPPORTED_TYPES:
         raise ValueError(f"Unsupported file type: {ext} ({path.name})")
-    if ext != ".pdf":
+    if ext not in OCR_TYPES:
         return [(path, 1, 1)]
-    page_count = len(PdfReader(str(path)).pages)
+    page_count = page_total(path)
     if page_count == 0:
-        raise ValueError(f"PDF has no pages: {path}")
+        raise ValueError(f"File has no pages: {path}")
     return [(path, start, min(start + MAX_PAGES_PER_CHUNK - 1, page_count))
             for start in range(1, page_count + 1, MAX_PAGES_PER_CHUNK)]
 
@@ -359,13 +384,14 @@ def build_context() -> ScanContext:
 
 
 def rename_and_move_allowed(row) -> tuple[bool, bool]:
-    """What processRequest.process_document will do with Claude's name and folder:
-    rename only a Locomotive_Scans file with a scanner default name, move only a
-    file at the top of Locomotive_Scans. Files in other roots are never touched."""
+    """What processRequest.process_document will do with Claude's name and folder,
+    from the strictness of the file's root (root_folders.strictness): rename only
+    a scanner default name in a root that allows renaming (1 or 2), move only a
+    file at the top of a root that allows moving (1). Strictness 3: neither."""
     root = row["root_folder"] if "root_folder" in row else None
-    in_main = not isinstance(root, str) or not root or root == MAIN_ROOT
-    return (in_main and is_scanner_default_name(row["file"]),
-            in_main and Path(row["relpath"]).parent.as_posix() in ("", "."))
+    strictness = root_rules.strictness_of(root if isinstance(root, str) and root else MAIN_ROOT)
+    return (root_rules.can_rename(strictness) and is_scanner_default_name(row["file"]),
+            root_rules.can_move(strictness) and Path(row["relpath"]).parent.as_posix() in ("", "."))
 
 
 def location_of(row) -> tuple[str, str]:
@@ -410,10 +436,11 @@ def build_params(ctx: ScanContext, path, row, page_start, page_end, total_pages=
         f"parent_folder: {parent_folder}\n"
         f"rename_allowed: {'yes' if rename_ok else 'no'}\n"
         f"move_allowed: {'yes' if move_ok else 'no'}\n"
+        f"file_type: {path.suffix.lower() or 'none'}\n"
     )
-    if path.suffix.lower() == ".pdf" and total_pages and (page_start, page_end) != (1, total_pages):
+    if total_pages and (page_start, page_end) != (1, total_pages):
         instructions = header + (
-            f"This PDF chunk is original pages {page_start}-{page_end} of {total_pages}.\n"
+            f"This chunk is original pages {page_start}-{page_end} of {total_pages}.\n"
             "Pages in this chunk are numbered from 1 in the [[Page N]] markers. "
             "Return figure page numbers, page_text, blank_pages, rotations and crop_pages with those numbers; the calling "
             "code will convert them to original document page numbers.\n"
@@ -490,8 +517,9 @@ def scan_chunk(ctx: ScanContext, path, row, page_start, page_end, total_pages=No
 
 
 def pdf_page_count(path):
+    """Pages the file is sent as (any type; see page_total), None for types sent whole."""
     path = Path(path)
-    return len(PdfReader(str(path)).pages) if path.suffix.lower() == ".pdf" else None
+    return page_total(path) if path.suffix.lower() in OCR_TYPES else None
 
 
 # ---------- the one-file-at-a-time entry point (kept for scripts) ----------

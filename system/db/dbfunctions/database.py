@@ -16,10 +16,10 @@ from contextlib import contextmanager
 import pandas as pd
 
 from system.db.schema import SCHEMA, ADDED_COLUMNS, INDEXES_ON_ADDED, CHUNK_SCHEMA
-from system.paths import DB_PATH, DOCUMENTS_DIR
+from system.paths import DB_PATH, DOCUMENTS_DIR, ROOTS
 
 UNSCANNED, SCANNED, IN_PROGRESS, FAILED, DUPLICATE = "unscanned", "scanned", "in progress", "failed", "duplicate"
-SKIPPED = "skipped"      # not a PDF: never sent to Claude, and only tracked: it goes to SharePoint only on request
+SKIPPED = "skipped"      # older rows: files that weren't PDFs used to be set aside; every type goes to Claude now
 UNKNOWN_BATCH = "unknown"
 
 # files.chunk_status values ('' = never chunked)
@@ -59,6 +59,7 @@ def connect():
             conn.executescript(SCHEMA)
             add_missing_columns(conn)
             migrate_folders_to_roots(conn)
+            seed_root_folders(conn)
             fill_in_roots(conn)
             conn.executescript(INDEXES_ON_ADDED)
             conn.executescript(CHUNK_SCHEMA)
@@ -136,11 +137,35 @@ def migrate_folders_to_roots(conn) -> None:
     print("docs.db: folders can now have the same path in different roots")
 
 
+def seed_root_folders(conn) -> None:
+    """A docs.db with an empty root_folders table (a new one) gets the two
+    roots from system/paths.py: the documents folder (strictness 1) and the
+    others (strictness 3). A table that has rows is left alone."""
+    if conn.execute("SELECT 1 FROM root_folders LIMIT 1").fetchone():
+        return
+    from system.db.dbfunctions.roots import root_relpath
+    for root in ROOTS:
+        conn.execute("INSERT OR IGNORE INTO root_folders (relpath, strictness, root_name) VALUES (?, ?, ?)",
+                     (root_relpath(root), 1 if root == DOCUMENTS_DIR else 3, root.name))
+    conn.commit()
+    print("docs.db: root_folders was empty, added " + ", ".join(r.name for r in ROOTS))
+
+
 def fill_in_roots(conn) -> None:
-    """Rows from before there were several roots are all in the documents
-    folder, and every folder's SharePoint name so far is its own name."""
-    conn.execute("UPDATE folders SET root_folder = ? WHERE COALESCE(root_folder, '') = ''", (MAIN_ROOT,))
-    conn.execute("UPDATE files SET root_folder = ? WHERE COALESCE(root_folder, '') = ''", (MAIN_ROOT,))
+    """Keep root_folder (the root's name) and root_folder_id in step on files
+    and folders: rows with only one of them get the other from root_folders.
+    Rows with neither are left as they are (and counted), never guessed.
+    Every folder's SharePoint name defaults to its own name."""
+    for table in ("folders", "files"):
+        conn.execute(f"UPDATE {table} SET root_folder_id = (SELECT r.id FROM root_folders r"
+                     f" WHERE r.root_name = {table}.root_folder)"
+                     f" WHERE root_folder_id IS NULL AND COALESCE(root_folder, '') != ''")
+        conn.execute(f"UPDATE {table} SET root_folder = (SELECT r.root_name FROM root_folders r"
+                     f" WHERE r.id = {table}.root_folder_id)"
+                     f" WHERE COALESCE(root_folder, '') = '' AND root_folder_id IS NOT NULL")
+        n = conn.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE root_folder_id IS NULL").fetchone()["n"]
+        if n:
+            print(f"docs.db: {n} {table} rows have no root (root_folder_id); check them")
     conn.execute("UPDATE folders SET sharepoint_name = name WHERE sharepoint_name IS NULL")
     conn.commit()
 
@@ -192,12 +217,14 @@ def get_folder(folder_id: int):
 
 
 def load_folders() -> list[str]:
-    """Folders Claude can file documents into: the documents folder's only.
-    (processRequest only moves files that sit at the top of the documents
-    folder; files in the other roots stay where they are.)"""
+    """Folders Claude can file documents into: the folders of roots whose
+    strictness allows moving (root_folders.strictness 1). processRequest only
+    moves a file that sits at the top of such a root, into a folder of that
+    same root; files in the other roots stay where they are."""
     with connect() as conn:
-        return [r["relpath"] for r in conn.execute("SELECT relpath FROM folders WHERE root_folder = ?"
-                                                   " ORDER BY relpath", (MAIN_ROOT,))]
+        return [r["relpath"] for r in conn.execute(
+            "SELECT DISTINCT f.relpath FROM folders f JOIN root_folders r ON r.id = f.root_folder_id"
+            " WHERE COALESCE(r.strictness, 3) <= 1 ORDER BY f.relpath")]
 
 def get_folders() -> pd.DataFrame:
     return read_df("SELECT * FROM folders ORDER BY name")
@@ -265,8 +292,8 @@ def clear_sharepoint(file_ids=(), folder_ids=()) -> None:
 
 def files_for_ocr() -> pd.DataFrame:
     """Unscanned files with their current OCR stamp ('' when never read)."""
-    return read_df("SELECT uuid AS id, relpath, root_folder, ocr_stamp FROM files WHERE status = ? ORDER BY relpath",
-                   (UNSCANNED,))
+    return read_df("SELECT uuid AS id, relpath, root_folder, root_folder_id, ocr_stamp FROM files"
+                   " WHERE status = ? AND COALESCE(tracked, 1) = 1 ORDER BY relpath", (UNSCANNED,))
 
 
 

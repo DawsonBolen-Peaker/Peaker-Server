@@ -106,15 +106,17 @@ def submit_to_batch(limit=None, on_event=_no_events, file_ids=None) -> tuple[lis
               f"several batches of up to {MAX_BATCH_BYTES // (1024 * 1024)} MB each.")
 
         #I will add a ui guard, but this is just a double check to just run doc intel for any selected files that do not have it
-        needs_ocr = []
-        for f in file_ids:
-            file = get_file(f)
-            if file["ocr_service"] != "doc_intel":
-                needs_ocr.append(f)
-
-        if len(needs_ocr):
-            for f in needs_ocr:
-                process_file_intel(f)
+        # (PDFs only: Doc Intel rewrites the PDF's text layer. get_file() has no
+        # ocr_service, so the rows are read here with what process_and_write needs.)
+        from system.db.dbfunctions.database import connect
+        with connect() as conn:
+            needs_ocr = [dict(r) for r in conn.execute(
+                "SELECT file_id, uuid, relpath, root_folder, root_folder_id, current_name FROM files"
+                f" WHERE uuid IN ({','.join('?' * len(pending))})"
+                " AND COALESCE(ocr_service, '') != 'doc_intel' AND LOWER(current_name) LIKE '%.pdf'",
+                pending["id"].tolist()).fetchall()]
+        for f in needs_ocr:
+            process_file_intel(f)
 
 
         ctx = build_context()

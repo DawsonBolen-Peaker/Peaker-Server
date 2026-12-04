@@ -49,6 +49,7 @@ async def upload_file(client, f: Path, parent_id: str = "root", name: str | None
         chunk = data[start:start + CHUNK]
         last = requests.put(
             url,
+            timeout=300,            # a stalled chunk fails (and is retried next sync) instead of hanging
             data=chunk,
             headers={
                 "Content-Length": str(len(chunk)),

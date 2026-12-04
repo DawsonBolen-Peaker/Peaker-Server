@@ -211,8 +211,13 @@ def _print_progress(name, page, total):
 
 def read_file(path, on_page=_print_progress) -> list[dict]:
     """Every page of a PDF or image, numbered from 1. Calls on_page(name, page,
-    total) every PROGRESS_EVERY pages, so long files show they're moving."""
+    total) every PROGRESS_EVERY pages, so long files show they're moving.
+    Word, Excel, PowerPoint and text files are read as text instead
+    (textExtract.py): one page per sheet / slide / stretch of text."""
     path = Path(path)
+    if path.suffix.lower() in TEXT_EXTRACT_TYPES:
+        from workers.processing.textExtract import read_text_file
+        return read_text_file(path)
     pages = []
     with pmdf.open(str(path)) as doc:
         total = len(doc)
@@ -365,7 +370,13 @@ def ocr_unscanned(on_progress=_no_progress, workers: int = OCR_WORKERS) -> tuple
         return done, failed
 
 
-OCR_TYPES = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+from workers.processing.textExtract import TEXT_EXTRACT_TYPES
+
+# Files whose pages are read here and sent to Claude as numbered text (plus
+# page images for poor pages). Since every file type now goes to Claude, that
+# is every accepted type: PDFs and images through pymupdf, the rest as text.
+IMAGE_PAGE_TYPES = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
+OCR_TYPES = IMAGE_PAGE_TYPES | TEXT_EXTRACT_TYPES
 
 
 def full_text(pages: list[dict], corrections: dict[int, str] | None = None) -> str:

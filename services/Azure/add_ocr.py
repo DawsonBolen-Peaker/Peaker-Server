@@ -10,6 +10,7 @@ from PIL import Image
 
 from system.db.dbfunctions.files import getDocsForIntel, update_ocr_service_intel, save_pages
 from system.paths import file_path
+from workers.processing.ocr import stamp_of
 
 log = logging.getLogger(__name__)
 
@@ -213,8 +214,10 @@ def process_and_write(doc):
         rows = get_page_confidence_scores(path, result)
 
     db_rows = [{k: v for k, v in r.items() if k not in ("angle", "words")} for r in rows]
-    save_pages(doc["uuid"], "doc_intel", db_rows)      # save_pages takes the file's uuid
     write_text_layer(path, result)
+    # stamped with the file as it is now (after the new text layer), so the scan
+    # uses these Doc Intel pages instead of reading the PDF again
+    save_pages(doc["uuid"], stamp_of(path), db_rows)    # save_pages takes the file's uuid
     update_ocr_service_intel(doc["file_id"])
 
 
@@ -243,4 +246,4 @@ def process_file_intel(f):
     try:
         process_and_write(f)
     except Exception:
-        log.exception("Doc Intel failed for file_id", f["file_id"])
+        log.exception("Doc Intel failed for file_id=%s", f["file_id"])

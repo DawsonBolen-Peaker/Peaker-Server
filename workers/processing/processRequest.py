@@ -1,6 +1,7 @@
 import json, re, shutil
 from pathlib import Path
-from system.paths import DOCUMENTS_DIR, root_dir
+from system.paths import root_dir
+from system.db.dbfunctions import roots as root_rules
 from system.db.dbfunctions.helpers import sha256_of, is_scanner_default_name
 from system.db.dbfunctions.files import top_level_names_for
 from workers.processing.reconstructFile import reconstruct_pdf
@@ -21,17 +22,19 @@ def folder_metadata(relpath: str) -> dict:
         "folder_keywords": list(parts),
     }
 
-def can_rename(src: Path, root: Path) -> bool:
-    """Claude's suggested_filename is used only for files in Locomotive_Scans
-    (DOCUMENTS_DIR) that still have a scanner's default name (Doc0337,
+def can_rename(src: Path, strictness) -> bool:
+    """Claude's suggested_filename is used only in a root whose strictness
+    allows renaming (root_folders.strictness 1 or 2, e.g. Locomotive_Scans), and
+    only for files that still have a scanner's default name (Doc0337,
     Onesided0085, upstairs_double_sided_0001, ...). Every other name is kept."""
-    return root == DOCUMENTS_DIR and is_scanner_default_name(src.name)
+    return root_rules.can_rename(strictness) and is_scanner_default_name(src.name)
 
 
-def can_move(src: Path, root: Path) -> bool:
-    """Only files at the top of Locomotive_Scans are filed into a folder. Files
-    in the other roots are never moved or renamed."""
-    return root == DOCUMENTS_DIR and src.parent == DOCUMENTS_DIR
+def can_move(src: Path, root: Path, strictness) -> bool:
+    """Only files at the top of a root whose strictness allows moving
+    (strictness 1) are filed into a folder of that root. Files in stricter
+    roots (strictness 3 never renames or moves) stay where they are."""
+    return root_rules.can_move(strictness) and src.parent == root
 
 
 def process_document(file_id, relpath, data, folders, archive_dir, out_dir, root_folder=None) -> dict:
@@ -41,6 +44,7 @@ def process_document(file_id, relpath, data, folders, archive_dir, out_dir, root
     Returns {"relpath", "sha256", "pages_removed", "note", "doc_type",
     "departments"} for database.mark_processed."""
     root = root_dir(root_folder)
+    strictness = root_rules.strictness_of(root_folder)
     src = root / relpath
     if not src.is_file():
         raise FileNotFoundError(relpath)
@@ -54,11 +58,12 @@ def process_document(file_id, relpath, data, folders, archive_dir, out_dir, root
     # 1. keep the untouched original in the batch area, tagged with its id
     shutil.copy2(src, archive_dir / f"{file_id}__{src.name}")
 
-    # 2. only move files that sit at the top of the documents folder, and only
-    #    to one of its folders that exists (folders are the documents folder's
-    #    only; files in the other roots stay in their folder)
-    folder = data.get("destination_folder", "NONE")
-    dest_dir = DOCUMENTS_DIR / folder if (can_move(src, root) and folder in folders) else src.parent
+    # 2. only move files that sit at the top of a root that allows moving, and
+    #    only to one of that root's folders that exists; files in stricter roots
+    #    stay in their folder
+    folder = data.get("destination_folder") or "NONE"
+    dest_dir = (root / folder if (can_move(src, root, strictness) and folder in folders
+                                   and (root / folder).is_dir()) else src.parent)
 
     # 3. name: Claude's suggestion only replaces a scanner default name (see
     #    can_rename); otherwise the file keeps its own. (1), (2) is the
@@ -67,10 +72,10 @@ def process_document(file_id, relpath, data, folders, archive_dir, out_dir, root
     #    roots share one folder on SharePoint. Files in the other roots keep
     #    their name and place no matter what; a SharePoint name clash for them
     #    is handled at upload with files.sharepoint_name.
-    if root != DOCUMENTS_DIR:
+    if not root_rules.can_rename(strictness) and dest_dir == src.parent:
         dest = src
     else:
-        base = safe_filename(data.get("suggested_filename") or src.stem) if can_rename(src, root) else src.stem
+        base = safe_filename(data.get("suggested_filename") or src.stem) if can_rename(src, strictness) else src.stem
         taken = top_level_names_for(file_id) if dest_dir == root else set()
         dest, i = dest_dir / f"{base}{src.suffix}", 1
         while (dest.exists() and dest != src) or (dest != src and dest.name.casefold() in taken):

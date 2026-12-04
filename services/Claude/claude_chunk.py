@@ -157,11 +157,12 @@ def cut_chunks(lines, raw_chunks, corrections=None, removed=(), page_map=None,
 
     rows = []
     for start, end, c in _ranges(raw_chunks, len(lines)):
-        parts, pages = [], []
+        parts, pages, span = [], [], []
         for i in range(start, end + 1):
             page_no, line = lines[i - 1]
             if page_no in removed:
                 continue
+            span.append(page_no)
             if page_no in corrections:
                 if first_line[page_no] == i:
                     text = strip_line_numbers(corrections[page_no]).strip()
@@ -174,6 +175,13 @@ def cut_chunks(lines, raw_chunks, corrections=None, removed=(), page_map=None,
             parts.append(line)
             pages.append(page_no)
         text = "\n".join(parts).strip()
+        if not text and span:
+            # pages with no text (a drawing or photo with no OCR, an unreadable
+            # file): keep the chunk, with Claude's title and summary as its text,
+            # so the section can still be found instead of being dropped
+            text = "\n".join(s for s in (str(c.get("section_title") or "").strip(),
+                                         str(c.get("summary") or "").strip()) if s)
+            pages = span
         if not text:
             continue
         rows.append({
@@ -406,14 +414,46 @@ def cut_scan_chunks(file_id: str, result: dict, removed=()):
     try:
         from workers.processing.ocr import load_pages
         pages = load_pages(file_id)
-        if not pages:
-            raise RuntimeError("no OCR pages to cut search chunks from")
-        rows = chunks_from_scan(pages, result, removed)
+        rows = chunks_from_scan(pages, result, removed) if pages else []
         if not rows:
-            raise RuntimeError("Claude returned no search chunks")
+            # nothing to cut (no text anywhere, or Claude sent no chunks): one
+            # chunk for the whole file from the scan's own description of it
+            rows = fallback_chunks(result, removed, len(pages or []))
+        if not rows:
+            raise RuntimeError("no text and no description to make a search chunk from")
         return rows
     except Exception as e:
         return e
+
+
+def fallback_chunks(result: dict, removed=(), page_count: int = 0) -> list[dict]:
+    """One chunk for a file with no text to cut: its title, summary, page
+    descriptions and figures, as the scan wrote them."""
+    removed = set(removed or ())
+    parts = [result.get("full_title") or result.get("title") or "", result.get("summary") or ""]
+    parts += [t.get("text") or "" for t in result.get("page_text") or []
+              if isinstance(t, dict) and t.get("page") not in removed]
+    parts += [" - ".join(x for x in (f.get("title"), f.get("summary")) if x)
+              for f in result.get("figures") or [] if isinstance(f, dict)]
+    text = "\n".join(strip_line_numbers(p).strip() for p in parts if p and p.strip()).strip()
+    if not text:
+        return []
+    last = max(1, page_count - len(removed)) if page_count else None
+    return [{
+        "chunk_uuid": str(uuid.uuid4()),
+        "chunk_index": 0,
+        "page_start": 1 if last else None,
+        "page_end": last,
+        "start_line": None,
+        "end_line": None,
+        "text": text,
+        "token_count": max(1, len(text) // 4),
+        "section_title": str(result.get("title") or "").strip(),
+        "summary": str(result.get("summary") or "").strip(),
+        "keywords": json.dumps(_keywords((result.get("keywords") or []) + (result.get("keywords_inferred") or [])),
+                               ensure_ascii=False),
+        "chunk_type": "figure" if result.get("figures") else "other",
+    }]
 
 
 def save_scan_chunks(file_id: str, cut, result: dict) -> None:

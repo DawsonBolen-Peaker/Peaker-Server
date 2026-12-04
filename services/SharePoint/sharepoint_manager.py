@@ -27,8 +27,11 @@ TAGGING_ENABLED = False
 
 REQUIRED_ENV = ("SHAREPOINT_DRIVE_ID", "SHAREPOINT_TENANT_ID", "SHAREPOINT_CLIENT_ID", "SHAREPOINT_CLIENT_SECRET")
 
-# One sync at a time (the web view queues one more if asked during a sync).
+# One sync at a time. A sync asked for while one runs isn't dropped: it sets
+# _sync_again, and the running sync does another pass when it finishes.
 _sync_lock = threading.Lock()
+_sync_again = threading.Event()
+MAX_SYNC_PASSES = 3
 
 
 def _no_events(*args):
@@ -280,24 +283,47 @@ async def _sync(on_event) -> dict:
 
 
 
+def _never_tried() -> int:
+    """Scanned files waiting for SharePoint that no pass has tried yet (no
+    sharepoint_error). Those were marked scanned after a pass took its list."""
+    from system.db.dbfunctions.database import connect
+    with connect() as conn:
+        return conn.execute("SELECT COUNT(*) AS n FROM files WHERE status = 'scanned'"
+                            " AND uploaded_to_sharepoint = 0 AND COALESCE(tracked, 1) = 1"
+                            " AND sharepoint_error = ''").fetchone()["n"]
+
+
 def sync_to_sharepoint(on_event=_no_events):
-    """Upload every folder and scanned PDF that isn't on SharePoint yet (other
-    file types are only tracked; they go up on request).
-    Returns counts, or None when SharePoint isn't configured or a sync is already running."""
+    """Upload every tracked folder and scanned file that isn't on SharePoint yet.
+    Each pass takes the list of files when it starts, so a file marked scanned
+    while a pass runs (often the last file of a batch) would wait for the next
+    sync; another pass runs right away instead when that happened, or when a
+    sync was asked for during this one (up to MAX_SYNC_PASSES).
+    Returns counts, or None when SharePoint isn't configured or a sync is already
+    running (that sync then does one more pass)."""
     if not is_configured():
         print("SharePoint isn't set up in .env (SHAREPOINT_*); skipping upload.")
         return None
     if not _sync_lock.acquire(blocking=False):
+        _sync_again.set()
+        print("SharePoint: a sync is running; it will do one more pass when it finishes")
         return None
     try:
-        print("SharePoint: checking for processed files that aren't uploaded yet...")
-        result = asyncio.run(_sync(on_event))
-        print(f"SharePoint: {result['folders']} folders and {result['files']} files uploaded"
-              + (f", {result['failed']} failed (they are retried next time)" if result["failed"] else ""))
-        if result["tagged"] or result["tag_failed"]:
-            print(f"SharePoint: tagged {result['tagged']} files with department and document type"
-                  + (f", {result['tag_failed']} not tagged (retried next time)" if result["tag_failed"] else ""))
-        return result
+        total = None
+        for n in range(1, MAX_SYNC_PASSES + 1):
+            _sync_again.clear()
+            print("SharePoint: checking for processed files that aren't uploaded yet..."
+                  + (f" (pass {n})" if n > 1 else ""))
+            result = asyncio.run(_sync(on_event))
+            total = result if total is None else {k: total[k] + result[k] for k in total}
+            print(f"SharePoint: {result['folders']} folders and {result['files']} files uploaded"
+                  + (f", {result['failed']} failed (they are retried next time)" if result["failed"] else ""))
+            if result["tagged"] or result["tag_failed"]:
+                print(f"SharePoint: tagged {result['tagged']} files with department and document type"
+                      + (f", {result['tag_failed']} not tagged (retried next time)" if result["tag_failed"] else ""))
+            if not _sync_again.is_set() and not _never_tried():
+                break
+        return total
     finally:
         _sync_lock.release()
 

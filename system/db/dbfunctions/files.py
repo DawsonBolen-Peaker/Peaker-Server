@@ -2,7 +2,8 @@ import uuid
 from pathlib import Path
 import pandas as pd
 
-from system.paths import DOCUMENTS_DIR, ROOTS, root_dir, file_path
+from system.paths import root_dir, file_path
+from system.db.dbfunctions.roots import refresh_roots, strictness_of, can_rename
 from workers.processing.reconstructFile import read_pdf_id
 from system.db.dbfunctions.database import (UNSCANNED, SCANNED, FAILED, DUPLICATE, SKIPPED, OCR_SCANNED, NO_OCR,
                                             OCR_BY_SCANNER, SYSTEM_VERSION, MAIN_ROOT, connect, read_df)
@@ -20,10 +21,11 @@ network_ip = os.environ.get("NETWORK_IP")
 def rename_top_level_file(conn, path: Path, root_folder: str, not_file_id=None) -> Path:
     """Rename a file directly inside a root (on disk) when a top-level file or
     folder from another root has its name on SharePoint. Returns its path now.
-    Only files in Locomotive_Scans (MAIN_ROOT) are ever renamed on disk; a file
-    in another root keeps its name, and the SharePoint upload gives it a
-    different name there instead (rename_file_for_sharepoint)."""
-    if (root_folder or MAIN_ROOT) != MAIN_ROOT:
+    Only files in a root whose strictness allows renaming (root_folders.strictness
+    1 or 2, e.g. Locomotive_Scans) are ever renamed on disk; a file in a strict
+    root keeps its name, and the SharePoint upload gives it a different name
+    there instead (rename_file_for_sharepoint)."""
+    if not can_rename(strictness_of(root_folder or MAIN_ROOT)):
         return path
     taken = sharepoint_top_level_names(conn, not_file_id=not_file_id)
     new_name = free_name(path.name, root_folder, taken, is_file=True)
@@ -50,6 +52,9 @@ def _same_document(conn, path: Path):
     if pdf_id:
         candidates += conn.execute("SELECT * FROM files WHERE uuid = ?", (pdf_id,)).fetchall()
     candidates += conn.execute("SELECT * FROM files WHERE sha256 = ?", (digest,)).fetchall()
+    # an untracked row whose file is gone (a stale row) is not a document to match against
+    candidates = [r for r in candidates
+                  if not ("tracked" in r.keys() and r["tracked"] == 0 and not file_path(r).is_file())]
     for row in candidates:
         if not file_path(row).is_file():
             return "moved", row, digest, pdf_id
@@ -110,28 +115,32 @@ def skip_non_pdfs(conn) -> int:
 
 
 def add_new_items() -> list[str]:
-    """Add files and folders under every root (system/paths.py ROOTS) that
-    docs.db doesn't know yet. One root that can't be reached is skipped; the
-    others are still read. Returns the relpaths of the new, unscanned files."""
-    if not any(root.is_dir() for root in ROOTS):
-        raise FileNotFoundError(f"None of the root folders were found: {', '.join(map(str, ROOTS))}"
-                                " (check NETWORK_IP in .env)")
+    """Add files and folders under every root in the root_folders table that
+    docs.db doesn't know yet. New files are tracked, with their root's name
+    (root_folder) and id (root_folder_id). One root that can't be reached is
+    skipped; the others are still read. Returns the relpaths of the new,
+    unscanned files."""
+    roots = refresh_roots()
+    if not any(r["path"].is_dir() for r in roots):
+        raise FileNotFoundError("None of the root folders were found: "
+                                + (", ".join(str(r["path"]) for r in roots) or "root_folders is empty")
+                                + " (check NETWORK_IP in .env and the root_folders table)")
     added, checked = [], 0
     with connect() as conn:
         known_folders = {(r["root_folder"], r["relpath"])
                          for r in conn.execute("SELECT root_folder, relpath FROM folders")}
         known_files = {(r["root_folder"] or MAIN_ROOT, r["relpath"])
                        for r in conn.execute("SELECT root_folder, relpath FROM files")}
-        for root in ROOTS:
+        for r_info in roots:
+            root, root_name, root_id = r_info["path"], r_info["root_name"], r_info["id"]
             if not root.is_dir():
                 print(f"Root folder not found, skipped: {root}")
                 continue
-            root_name = root.name
             for p in sorted(root.rglob("*")):
                 relpath = rel(p, root)
                 if p.is_dir():
                     if (root_name, relpath) not in known_folders:
-                        add_folder(conn, relpath, root_name)
+                        add_folder(conn, relpath, root_name, root_id)
                         known_folders.add((root_name, relpath))
                     continue
                 if (not p.is_file() or (root_name, relpath) in known_files or p.name.endswith(".tmp")
@@ -147,9 +156,9 @@ def add_new_items() -> list[str]:
                     if is_top_level(relpath):
                         p = rename_top_level_file(conn, p, root_name, not_file_id=row["file_id"])
                         relpath = rel(p, root)
-                    conn.execute("UPDATE files SET relpath = ?, current_name = ?, folder_id = ?, root_folder = ?"
-                                 " WHERE file_id = ?",
-                                 (relpath, p.name, folder_id_for(conn, relpath, root_name), root_name,
+                    conn.execute("UPDATE files SET relpath = ?, current_name = ?, folder_id = ?, root_folder = ?,"
+                                 " root_folder_id = ? WHERE file_id = ?",
+                                 (relpath, p.name, folder_id_for(conn, relpath, root_name), root_name, root_id,
                                   row["file_id"]))
                     known_files.add((root_name, relpath))
                     print(f"Moved or renamed: {row['root_folder']}/{row['relpath']} -> {root_name}/{relpath}")
@@ -162,21 +171,19 @@ def add_new_items() -> list[str]:
                     original_name = p.name
                 taken = pdf_id and conn.execute("SELECT 1 FROM files WHERE uuid = ?", (pdf_id,)).fetchone()
                 ocr_status, page_count = pdf_facts(p)
+                # every file type goes to Claude now (non-PDFs are read as text, see ocr.read_file)
                 if kind == "copy":
                     status, error = DUPLICATE, f"same content as {row['root_folder']}/{row['relpath']}"
-                elif not is_pdf(p.name):
-                    status, error = SKIPPED, "not a PDF; only PDFs go to Claude"
                 else:
                     status, error = UNSCANNED, ""
                 conn.execute(
-                    "INSERT INTO files (uuid, relpath, original_name, current_name, folder_id, status, sha256, error, tracked"
-                    " added_at, ocr_status, ocr_service, system_version, root_folder, page_count)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO files (uuid, relpath, original_name, current_name, folder_id, status, sha256, error,"
+                    " added_at, ocr_status, ocr_service, system_version, root_folder, root_folder_id, page_count,"
+                    " tracked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
                     (pdf_id if pdf_id and not taken else str(uuid.uuid4()), relpath, original_name, p.name,
                      folder_id_for(conn, relpath, root_name), status, digest, error, now(),
                      ocr_status, OCR_BY_SCANNER if ocr_status == OCR_SCANNED else None, SYSTEM_VERSION,
-                     1,  # tracked
-                     root_name, page_count))
+                     root_name, root_id, page_count))
                 known_files.add((root_name, relpath))
                 if kind == "copy":
                     print(f"Duplicate, not scanned: {root_name}/{relpath} (same as {row['root_folder']}/{row['relpath']})")
@@ -189,7 +196,7 @@ def add_new_items() -> list[str]:
         if junk:
             print(f"Removed {len(junk)} system files (Thumbs.db and the like) from docs.db")
         requeue_failed(conn)
-        skip_non_pdfs(conn)
+        # skip_non_pdfs(conn) no longer runs: every file type goes to Claude
         update_folder_flags(conn)
     return added
 
@@ -197,18 +204,21 @@ def add_new_items() -> list[str]:
 def requeue_failed(conn) -> int:
     """Put failed files back with the unscanned ones, so the next run sends them
     again. Their error stays on the row, so the list can say they failed last time."""
-    n = conn.execute("UPDATE files SET status = ? WHERE status = ?", (UNSCANNED, FAILED)).rowcount
+    n = conn.execute("UPDATE files SET status = ? WHERE status = ? AND COALESCE(tracked, 1) = 1",
+                     (UNSCANNED, FAILED)).rowcount
     if n:
         print(f"{n} files that failed last time are back with the unscanned files")
     return n
 
 
-FILE_COLUMNS = """uuid AS id, relpath, root_folder, current_name AS file, original_name, status,
+FILE_COLUMNS = """uuid AS id, relpath, root_folder, root_folder_id, current_name AS file, original_name, status,
                   api_batch_id AS batch_id, error"""
 
 
 def files_with_status(status: str) -> pd.DataFrame:
-    return read_df(f"SELECT {FILE_COLUMNS} FROM files WHERE status = ? ORDER BY relpath", (status,))
+    """Tracked files with this status (untracked ones are never scanned)."""
+    return read_df(f"SELECT {FILE_COLUMNS} FROM files WHERE status = ? AND COALESCE(tracked, 1) = 1"
+                   " ORDER BY relpath", (status,))
 
 
 def get_file(file_id: str):
@@ -276,10 +286,11 @@ def mark_file_tagged(file_id: str) -> None:
 
 def rename_file_for_sharepoint(file_id: str, also_taken: str = "") -> Path:
     """Give a top-level file a new name because its name is taken on SharePoint.
-    In Locomotive_Scans the file is renamed on disk (and in docs.db). Files in
-    every other root are never renamed or moved: only their SharePoint name
-    (files.sharepoint_name) changes. Returns the file's path, which is the same
-    path for other roots; sharepoint_upload_name() gives the name to upload as."""
+    In a root that allows renaming (strictness 1 or 2, e.g. Locomotive_Scans)
+    the file is renamed on disk (and in docs.db). Files in strict roots are never
+    renamed or moved: only their SharePoint name (files.sharepoint_name)
+    changes. Returns the file's path, which is the same path for strict roots;
+    sharepoint_upload_name() gives the name to upload as."""
     with connect() as conn:
         row = conn.execute("SELECT * FROM files WHERE uuid = ?", (file_id,)).fetchone()
         path = file_path(row)
@@ -287,7 +298,7 @@ def rename_file_for_sharepoint(file_id: str, also_taken: str = "") -> Path:
         taken = sharepoint_top_level_names(conn, not_file_id=row["file_id"])
         taken |= {current.casefold(), also_taken.casefold()}
         new_name = free_name(row["current_name"], row["root_folder"], taken, is_file=True)
-        if (row["root_folder"] or MAIN_ROOT) != MAIN_ROOT:
+        if not can_rename(strictness_of(row["root_folder"] or MAIN_ROOT, row["root_folder_id"])):
             conn.execute("UPDATE files SET sharepoint_name = ? WHERE file_id = ?", (new_name, row["file_id"]))
             print(f"{row['root_folder']}/{row['current_name']} goes up to SharePoint as {new_name}"
                   " (the name is taken there; the file itself keeps its name)")
@@ -298,7 +309,7 @@ def rename_file_for_sharepoint(file_id: str, also_taken: str = "") -> Path:
         new_path = path.with_name(new_name)
         path.rename(new_path)
         conn.execute("UPDATE files SET relpath = ?, current_name = ? WHERE file_id = ?",
-                     (rel(new_path, root_dir(row["root_folder"])), new_name, row["file_id"]))
+                     (rel(new_path, root_dir(row["root_folder"], row["root_folder_id"])), new_name, row["file_id"]))
     print(f"Renamed {row['root_folder']}/{row['current_name']} -> {new_name} (the name is taken on SharePoint)")
     return new_path
 
@@ -313,12 +324,11 @@ def sharepoint_upload_name(file_id: str) -> str | None:
 
 
 def get_files_for_sharepoint():
-    """Scanned PDFs not on SharePoint yet. Other file types are only tracked;
-    they go up on request, never on their own."""
+    """Scanned, tracked files (any type) not on SharePoint yet."""
     with connect() as conn:
         rows = conn.execute(
             "SELECT * FROM files WHERE status = ? AND uploaded_to_sharepoint = 0"
-            " AND LOWER(current_name) LIKE '%.pdf'", (SCANNED,)).fetchall()
+            " AND COALESCE(tracked, 1) = 1", (SCANNED,)).fetchall()
     return rows
 
 

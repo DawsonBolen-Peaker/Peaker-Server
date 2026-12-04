@@ -1,4 +1,4 @@
-"""Tables in docs.db (NETWORK_ROOT/docs_db/docs.db). Created by database.init_db().
+r"""Tables in docs.db (NETWORK_ROOT/docs_db/docs.db). Created by database.init_db().
 
 folders  one row per folder under one of the roots (system/paths.py ROOTS).
          relpath is relative to its root, named in root_folder, so the same
@@ -26,7 +26,8 @@ batches  one row per run, named like its zip in batch_history. Files imported
                                        claudeAgent.PRICES (half for the Batch API)
 files    one row per file. status: unscanned, in progress, scanned, failed,
          duplicate (same content as another file, never sent), or skipped
-         (not a PDF: only PDFs go to Claude; uploaded to SharePoint as is).
+         (older rows only: files that weren't PDFs used to be set aside; every
+         file type goes to Claude now).
            page_count    pages in the file when it was found (PDFs only).
            image_pages   pages sent to Claude as images when it was processed.
            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
@@ -50,6 +51,18 @@ chunks   search chunks of a scanned file (api/claude_chunk.py). Claude picks
          the boundaries (whole lines) and writes the title, summary and
          keywords; the text is cut from the file's own text by our code.
 chunks_fts  FTS5 index over chunks, kept in step by triggers.
+root_folders  the top folders files come from, one row each. relpath is the
+         path after \\<NETWORK_IP>\ (e.g. PSIMain\PSI_Files\Locomotive_Scans), so a
+         file is at \\<ip>\ + root_folders.relpath + files.relpath. root_name is
+         the root's folder name (what files.root_folder / folders.root_folder
+         still hold). strictness says what processing may do to its files:
+           1  Claude may rename (scanner default names only) and file top-level
+              files into folders
+           2  rename only, never moved
+           3  never renamed or moved (default)
+         files.root_folder_id and folders.root_folder_id point here.
+files.tracked  1 = scanned and uploaded as usual; 0 = left alone (untracked in
+         the scan manager, or a stale row whose file is gone).
 """
 
 SCHEMA = """
@@ -98,6 +111,13 @@ CREATE INDEX IF NOT EXISTS files_relpath ON files (relpath);
 CREATE INDEX IF NOT EXISTS files_status ON files (status);
 CREATE INDEX IF NOT EXISTS files_sha256 ON files (sha256);
 
+CREATE TABLE IF NOT EXISTS root_folders (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    relpath    TEXT UNIQUE,
+    strictness INTEGER DEFAULT 3,
+    root_name  TEXT
+);
+
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -131,6 +151,7 @@ ADDED_COLUMNS = {
         "sharepoint_id": "TEXT",
         "root_folder": "TEXT NOT NULL DEFAULT ''",      # the root its relpath is under; '' = filled in by connect()
         "sharepoint_name": "TEXT",                      # its name on SharePoint; NULL = filled in by connect()
+        "root_folder_id": "INTEGER REFERENCES root_folders(id)",
     },
     "files": {
         "uploaded_to_sharepoint": "INTEGER NOT NULL DEFAULT 0",
@@ -167,6 +188,8 @@ ADDED_COLUMNS = {
         "sharepoint_error": "TEXT NOT NULL DEFAULT ''", # why the last upload failed; '' = no failure
         "sharepoint_failed_at": "TEXT",
         "sharepoint_checked_at": "TEXT",                # last time a failed upload was looked for on SharePoint
+        "root_folder_id": "INTEGER REFERENCES root_folders(id)",
+        "tracked": "INTEGER NOT NULL DEFAULT 1",        # 0 = not scanned or uploaded (see the docstring)
     },
     "batches": {
         "api": "TEXT",                                  # 'batch' (Message Batches) or 'regular'

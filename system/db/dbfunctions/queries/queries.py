@@ -13,13 +13,12 @@ LIST_COLUMNS = """uuid AS id, relpath, root_folder, current_name AS file, status
 
 
 def files_not_on_sharepoint(scanned_only: bool = True) -> pd.DataFrame:
-    """Files not added to SharePoint yet; by default only the ones ready to go
-    up: scanned PDFs. Other file types (Word, Excel, images, ...) are tracked
-    but never uploaded on their own; they go up on a person's request."""
-    sql = f"SELECT {FILE_COLUMNS}, folder_id FROM files WHERE uploaded_to_sharepoint = 0"
+    """Tracked files not added to SharePoint yet; by default only the ones ready
+    to go up: scanned files (any type; every type goes through Claude now)."""
+    sql = f"SELECT {FILE_COLUMNS}, folder_id FROM files WHERE uploaded_to_sharepoint = 0 AND COALESCE(tracked, 1) = 1"
     params = ()
     if scanned_only:
-        sql += " AND status = ? AND LOWER(current_name) LIKE '%.pdf'"
+        sql += " AND status = ?"
         params = (SCANNED,)
     return read_df(sql + " ORDER BY root_folder, relpath", params)
 
@@ -31,12 +30,12 @@ def folders_not_on_sharepoint() -> pd.DataFrame:
 
 def sharepoint_counts() -> dict:
     """{"files_waiting", "files_uploaded", "files_failed", "folders_waiting", "folders_uploaded"},
-    scanned PDFs only (other file types go up only on request)."""
+    scanned, tracked files only."""
     with connect() as conn:
         f = conn.execute("SELECT COALESCE(SUM(uploaded_to_sharepoint = 0), 0) AS waiting,"
                          " COALESCE(SUM(uploaded_to_sharepoint = 1), 0) AS uploaded,"
                          " COALESCE(SUM(uploaded_to_sharepoint = 0 AND sharepoint_error != ''), 0) AS failed"
-                         " FROM files WHERE status = ? AND LOWER(current_name) LIKE '%.pdf'",
+                         " FROM files WHERE status = ? AND COALESCE(tracked, 1) = 1",
                          (SCANNED,)).fetchone()
         d = conn.execute("SELECT COALESCE(SUM(uploaded_to_sharepoint = 0), 0) AS waiting,"
                          " COALESCE(SUM(uploaded_to_sharepoint = 1), 0) AS uploaded FROM folders").fetchone()
