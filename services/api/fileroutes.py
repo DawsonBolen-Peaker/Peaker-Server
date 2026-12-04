@@ -121,7 +121,14 @@ def get_duplicate_pair(file_id: str):
 
         return [dict(r) for r in rows]
 
-    
+
+
+def set_untracked(uuid: str):
+    with closing(sqlite3.connect(_db_path())) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("UPDATE files SET tracked = ? WHERE uuid = ?",
+                     (0, uuid))
+        conn.commit()
 
 
 

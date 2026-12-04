@@ -4,6 +4,9 @@ from pathlib import Path
 
 from system.db.dbfunctions.database import UNSCANNED, DUPLICATE, MAIN_ROOT, connect
 from system.db.dbfunctions.helpers import is_top_level, free_name
+import os
+
+network_ip = os.environ.get("NETWORK_IP")
 
 
 def sharepoint_top_level_names(conn, not_folder_id=None, not_file_id=None) -> set:
@@ -86,6 +89,75 @@ def top_level_names_for_folder(folder_id: int) -> set:
     """sharepoint_top_level_names() leaving out this folder."""
     with connect() as conn:
         return sharepoint_top_level_names(conn, not_folder_id=folder_id)
+
+
+def get_root_folders():
+    with connect() as conn:
+        return conn.execute("SELECT * FROM root_folders")
+
+
+#returns the root after the ip. I shouldn't need to change any root data on files or folders
+def get_root_info(p: Path):
+    root = rf"\\{network_ip}" + "\\"
+    after = str(p).split(root, 1)[1]   
+    return after
+
+#returns just the name
+#from passed in root or even full path works here
+def get_root_name(r: str):
+    last_slash = r.rfind("\\")
+    return r.split(last_slash, 1)[1]
+
+#when someone tries to add a root folder that is a parent of an existing root or roots
+def is_parent_of_root(r: Path):
+    with connect() as conn:
+        roots = conn.execute("SELECT * FROM root_folders")
+    for item in r.iterdir():
+        if item.is_dir():
+            for j in roots:
+                if get_root_info(r) == j["relpath"]:
+                    return True
+    return False
+
+
+#add the old root to folders then update all of it's childrens root_folder and root_folder_id  
+# 
+# This of course has to happen after the new root is posted      
+def handle_parent_of_root(new_root_id, old_root_id):
+
+    with connect() as conn:
+        new_root = conn.execute("SELECT * FROM root_folders WHERE id = ?",
+                                (new_root_id))
+
+        old_root = conn.execute("SELECT * FROM root_folders WHERE id = ?",
+                                (old_root_id))       
+        conn.execute("UPDATE files SET root_folder_id = ?, root_folder = ? WHERE root_folder_id = ?", (new_root_id, new_root["root_name"], old_root_id))
+
+        new_relpath = str()
+        #i just realized we have to like upload to sharepoint too. and then move everything in sharepoint. let's maybe come back to this one. I will be controlling this after all just add this to long term task list
+
+
+
+
+
+    print("updated root paths")          
+ 
+#  "CREATE TABLE root_folders (id INTEGER PRIMARY KEY AUTOINCREMENT, relpath TEXT UNIQUE, strictness INTEGER DEFAULT 3, root_name TEXT)"
+
+def add_root_folder(p: Path, strictness: int):
+    rel_path = get_root_info(p)
+    with connect() as conn:
+
+        roots = conn.execute("SELECT * FROM root_folders")
+
+        for root in roots:
+            if root['relpath'] == rel_path:
+                print("already is a root")
+                return
+        conn.execute("INSERT OR IGNORE INTO root_folders (relpath, strictness, name) VALUES (?, ?)",
+                     (rel_path, strictness, get_root_name(rel_path)))
+
+
 
 #this was already ran so no need to drop chunks again
 # def migrate_chunks(conn) -> None:

@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from services.api.search import search
 from services.api.claude_search_w_tool import ask_claude, MODEL as DEFAULT_MODEL
 from services.api.claude_search import make_chat_title
-from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_file_data_sp, get_duplicate_pair
+from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_file_data_sp, get_duplicate_pair, set_untracked
 from system.paths import file_path
 from services.Claude.batchApi import submit_to_batch
 from services.api.fileroutes import get_file_data_display
@@ -198,4 +198,8 @@ def get_duplicates(file_id):
    duplicates = get_duplicate_pair(file_id)
    return duplicates
 
-   
+#this is also uuid
+@app.post("/manager/files/{file_id}/untrack")
+def untrack_file(file_id):
+    """Mark a file as untracked, so it won't be scanned or uploaded to SharePoint."""
+    set_untracked(file_id)

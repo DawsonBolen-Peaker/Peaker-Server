@@ -11,6 +11,11 @@ from system.db.dbfunctions.folders import (sharepoint_top_level_names, folder_id
 from system.db.dbfunctions.helpers import (now, rel, sha256_of, is_top_level, free_name, is_pdf,
                                            is_system_file, is_accepted_file, join_departments)
 
+import os
+
+
+network_ip = os.environ.get("NETWORK_IP")
+
 
 def rename_top_level_file(conn, path: Path, root_folder: str, not_file_id=None) -> Path:
     """Rename a file directly inside a root (on disk) when a top-level file or
@@ -87,6 +92,10 @@ def ocr_status_of(path: Path):
     return pdf_facts(path)[0]
 
 
+
+
+
+
 def skip_non_pdfs(conn) -> int:
     """Only PDFs go to Claude. Waiting files that aren't PDFs (Word, Excel,
     images, ...) are set to skipped, so no run sends them."""
@@ -160,12 +169,13 @@ def add_new_items() -> list[str]:
                 else:
                     status, error = UNSCANNED, ""
                 conn.execute(
-                    "INSERT INTO files (uuid, relpath, original_name, current_name, folder_id, status, sha256, error,"
+                    "INSERT INTO files (uuid, relpath, original_name, current_name, folder_id, status, sha256, error, tracked"
                     " added_at, ocr_status, ocr_service, system_version, root_folder, page_count)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (pdf_id if pdf_id and not taken else str(uuid.uuid4()), relpath, original_name, p.name,
                      folder_id_for(conn, relpath, root_name), status, digest, error, now(),
                      ocr_status, OCR_BY_SCANNER if ocr_status == OCR_SCANNED else None, SYSTEM_VERSION,
+                     1,  # tracked
                      root_name, page_count))
                 known_files.add((root_name, relpath))
                 if kind == "copy":
