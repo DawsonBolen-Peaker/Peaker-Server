@@ -92,7 +92,7 @@ def list_files(status=None, sharepoint=None, chunked=None, chunk_status=None, ro
 # What the manager API sends for a file: names and statuses, never the content.
 LISTING_COLUMNS = """f.uuid AS id, f.current_name AS name, f.original_name, f.relpath, f.root_folder,
                      COALESCE(d.relpath, '') AS folder, f.status, f.error,
-                     f.uploaded_to_sharepoint, f.sharepoint_tagged, f.sharepoint_error, f.doc_type, f.departments,
+                     f.uploaded_to_sharepoint, f.sharepoint_id, f.sharepoint_tagged, f.sharepoint_error, f.doc_type, f.departments,
                      f.pages_removed, f.added_at, f.scanned_at, f.ocr_service, f.ocr_status,
                      f.system_version, f.page_count, f.image_pages, f.cost_usd"""
 
@@ -102,8 +102,10 @@ def list_file_listings(status: str | None = None, folder: str | None = None, on_
                        root_folder: str | None = None) -> list[dict]:
     """Files in docs.db, filtered by any of: processing status, root, folder relpath
     (that folder only, not subfolders), whether they're on SharePoint, and part of the name.
-    (The scan manager's list_files; queries.list_files above is the scripts' DataFrame version.)"""
-    where, params = [], []
+    (The scan manager's list_files; queries.list_files above is the scripts' DataFrame version.)
+    Only tracked files (tracked = 0 rows are untracked or stale, the scan manager never shows them).
+    file_listing and duplicate_listings below still return untracked rows."""
+    where, params = ["COALESCE(f.tracked, 1) = 1"], []
     if status is not None:
         where.append("f.status = ?")
         params.append(status)

@@ -10,7 +10,7 @@ from system.db.dbfunctions.queries.queries import LISTING_COLUMNS
 
 def get_file_data_from_chunk_id(chunk_uuid: str) -> dict | None:
     """The file (and its folder) a chunk came from. None when the chunk or file is gone."""
-    # _db_path is a function: it finds docs.db on the network share
+    # _db_path is a function: it returns docs.db in the server's docs_db folder
     with closing(sqlite3.connect(_db_path())) as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()

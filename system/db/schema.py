@@ -1,4 +1,4 @@
-r"""Tables in docs.db (NETWORK_ROOT/docs_db/docs.db). Created by database.init_db().
+r"""Tables in docs.db (<Peaker-Server>/docs_db/docs.db, system.paths.DB_PATH). Created by database.init_db().
 
 folders  one row per folder under one of the roots (system/paths.py ROOTS).
          relpath is relative to its root, named in root_folder, so the same

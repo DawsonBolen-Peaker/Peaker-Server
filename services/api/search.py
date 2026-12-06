@@ -21,20 +21,9 @@ if __name__ == "__main__":
 load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=True)     # .env in the repo's top folder
 
 def _db_path() -> Path:
-    r"""docs.db on the network share. DOCS_DB_DIR wins if set; otherwise the db folder
-    under NETWORK_ROOT (or \\NETWORK_IP\PSIMain\PSI_Files, like the old paths.py)."""
-    if os.environ.get("DOCS_DB_DIR", "").strip():
-        return Path(os.environ["DOCS_DB_DIR"].strip()) / "docs.db"
-    root = os.environ.get("NETWORK_ROOT", "").strip()
-    if not root and os.environ.get("NETWORK_IP", "").strip():
-        root = rf"\\{os.environ['NETWORK_IP'].strip()}\PSIMain\PSI_Files"
-    if not root:
-        raise RuntimeError("Set NETWORK_ROOT (or NETWORK_IP / DOCS_DB_DIR) in .env")
-    for folder in ("doc_db", "docs_db"):
-        path = Path(root) / folder / "docs.db"
-        if path.exists():
-            return path
-    raise RuntimeError(f"docs.db not found in {root}\\doc_db or {root}\\docs_db")
+    """docs.db in the server's docs_db folder (system.paths.DB_PATH)."""
+    from system.paths import DB_PATH
+    return DB_PATH
 
 WEIGHTS = (1.0, 4.0, 2.0, 3.0, 2.0, 1.0)
 

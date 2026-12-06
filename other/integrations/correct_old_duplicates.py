@@ -11,11 +11,11 @@ Library). For every tracked row with status duplicate whose file is NOT on disk:
 
 Paths come from the root_folders table: \\<ip>\ + root_folders.relpath + files.relpath.
 
-Run from the Peaker-Server folder (DB and ip come from .env):
+Run from the Peaker-Server folder (DB is docs_db/docs.db there; ip comes from .env):
     python -m other.integrations.correct_old_duplicates            # dry run: only prints
     python -m other.integrations.correct_old_duplicates --apply    # writes
 or anywhere, with them given:
-    python correct_old_duplicates.py --db \\ip\...\docs.db --ip 192.0.0.200 [--apply]
+    python correct_old_duplicates.py --db C:\path\to\Peaker-Server\docs_db\docs.db --ip 192.0.0.200 [--apply]
 or from another program:
     conn = connect(db_path); correct_old_duplicates(conn, ip, apply=True)
 """
@@ -133,7 +133,7 @@ def correct_old_duplicates(conn, ip: str, apply: bool = False) -> dict:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--db", help="docs.db path (default: DB_PATH from the server's .env)")
+    ap.add_argument("--db", help="docs.db path (default: docs_db/docs.db in the server folder)")
     ap.add_argument("--ip", help="network ip (default: NETWORK_IP from the server's .env)")
     ap.add_argument("--apply", action="store_true", help="write the changes (default: dry run)")
     args = ap.parse_args()

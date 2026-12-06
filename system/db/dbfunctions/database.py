@@ -7,8 +7,8 @@ Lists of files come back as pandas DataFrames (pd.read_sql_query) with the
 column names the rest of the app already used: id (the file's uuid),
 relpath, file, status, batch_id (the Message Batches id), error.
 
-docs.db sits on a network share, so each call opens a short-lived connection
-(no WAL mode; it doesn't work over SMB). Run one copy of the app at a time.
+docs.db is in the server's docs_db folder (system.paths.DB_PATH). Each call opens
+a short-lived connection. Run one copy of the app at a time.
 """
 
 import os, shutil, sqlite3, threading

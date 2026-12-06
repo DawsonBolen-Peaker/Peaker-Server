@@ -33,7 +33,8 @@ def _dir(env_name: str, default_name: str) -> Path:
     return Path(value).expanduser() if value else NETWORK_ROOT / default_name
 
 DOCUMENTS_DIR = _dir("DOCUMENTS_DIR", "Locomotive_Scans")
-DB_DIR = _dir("DOCS_DB_DIR", "docs_db")
+# docs.db (and config.json) live in docs_db in the server's own folder, not on the share.
+DB_DIR = SERVER_DIR / "docs_db"
 OUTPUT_DIR = _dir("OUTPUT_DIR", "output")
 HISTORY_DIR = _dir("HISTORY_DIR", "batch_history")
 PRODUCT_LIB_DIR = Path(rf"\\{NETWORK_IP}\PSIMain\Distribution\Product Info Library")
