@@ -328,5 +328,9 @@ def sync_to_sharepoint(on_event=_no_events):
         _sync_lock.release()
 
 
+def delete_from_sharepoint_by_id(id):
+    print("this should delete from sharepoint, we won't need to do it much but it'd be nice to have this here at least")
+
+
 if __name__ == "__main__":
     sync_to_sharepoint()
