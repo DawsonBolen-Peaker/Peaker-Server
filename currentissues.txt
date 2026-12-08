@@ -1,0 +1,3 @@
+Untracked is working other than for sharepoint, it is not deletign anything and additionally there are no errors printed so Idk why it is not deleting from sharepoint. I do that first before i delete anything else 
+
+need to make sure for everything on scan manager, that you can't process anything that is in the process of being processed

@@ -6,6 +6,7 @@ from pathlib import Path
 # so imports start at services. / system. / workers.
 from services.api.search import _db_path
 from system.db.dbfunctions.queries.queries import LISTING_COLUMNS
+from services.SharePoint.SharePointApi import delete_from_sharepoint_by_id
 
 
 def get_file_data_from_chunk_id(chunk_uuid: str) -> dict | None:
@@ -126,8 +127,21 @@ def get_duplicate_pair(file_id: str):
 def set_untracked(uuid: str):
     with closing(sqlite3.connect(_db_path())) as conn:
         conn.row_factory = sqlite3.Row
-        conn.execute("UPDATE files SET tracked = ? WHERE uuid = ?",
-                     (0, uuid))
+        file = conn.execute(
+            "SELECT * FROM files WHERE uuid = ?",
+            (uuid,),
+        ).fetchone()
+
+        if file is None:
+            raise ValueError(f"No file with uuid {uuid}")
+
+        if file["uploaded_to_sharepoint"] == 1:
+            delete_from_sharepoint_by_id(file["sharepoint_id"])
+
+        conn.execute(
+            "UPDATE files SET tracked = 0, uploaded_to_sharepoint = 0, sharepoint_id = NULL WHERE uuid = ?",
+            (uuid,),
+        )
         conn.commit()
 
 

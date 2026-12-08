@@ -117,6 +117,18 @@ def upload_unadded_sharepoint():
 
 
 
+async def delete_from_sharepoint_by_id(spid: str):
+    credential = ClientSecretCredential(
+        tenant_id, client_id, client_secret
+    )
+    client = GraphServiceClient(
+        credential,
+        scopes=["https://graph.microsoft.com/.default"]
+    )
+    try:
+        await client.drives.by_drive_id(drive_id).items.by_drive_item_id(spid).delete()
+    finally:
+        await credential.close()
 
 
 #I have decided to work on this in a seperate workflow to test then i will implement here

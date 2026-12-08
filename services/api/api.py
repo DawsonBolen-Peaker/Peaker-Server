@@ -124,13 +124,7 @@ def get_file_content_from_sharepoint(sharepoint_id: str):
         raise HTTPException(404)
     return FileResponse(file_path(row), content_disposition_type="inline")
 
-class SubmitToBatchRequest(BaseModel):
-    ids: list[str]
 
-@app.post("/files/batch")
-def submit_files_for_processing(body: SubmitToBatchRequest, bg: BackgroundTasks):
-    bg.add_task(submit_to_batch, file_ids=body.ids)
-    return {"status": "submitting", "count": len(body.ids)}
 
 
 @app.get("/files/display/{file_id}")
@@ -203,3 +197,17 @@ def get_duplicates(file_id):
 def untrack_file(file_id):
     """Mark a file as untracked, so it won't be scanned or uploaded to SharePoint."""
     set_untracked(file_id)
+
+
+
+class SubmitToBatchRequest(BaseModel):
+    ids: list[str]
+
+@app.post("/manager/files/batch")
+def submit_files_for_processing(body: SubmitToBatchRequest, bg: BackgroundTasks):
+    bg.add_task(submit_to_batch, file_ids=body.ids)
+    return {"status": "submitting", "count": len(body.ids)}
+
+
+
+
