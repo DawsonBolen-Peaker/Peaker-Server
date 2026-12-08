@@ -1,4 +1,6 @@
+import asyncio
 import sqlite3
+import traceback
 from contextlib import closing
 from pathlib import Path
 
@@ -124,25 +126,103 @@ def get_duplicate_pair(file_id: str):
 
 
 
-def set_untracked(uuid: str):
+class UntrackError(Exception):
+    """set_untracked failed; status is the HTTP status the route should answer with."""
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _graph_error_text(e: Exception) -> tuple[int | None, str]:
+    """(HTTP status, message) of a Graph SDK error (kiota APIError / ODataError), or of any exception."""
+    code = getattr(e, "response_status_code", None)
+    odata = getattr(e, "error", None)
+    msg = getattr(odata, "message", None) or getattr(e, "message", None) or str(e) or type(e).__name__
+    return code, msg
+
+
+def set_untracked(uuid: str) -> dict:
+    """Delete the file from SharePoint (if it is there), then mark it untracked.
+    Raises UntrackError, and leaves the row unchanged, when the SharePoint delete fails."""
     with closing(sqlite3.connect(_db_path())) as conn:
         conn.row_factory = sqlite3.Row
         file = conn.execute(
-            "SELECT * FROM files WHERE uuid = ?",
+            "SELECT uploaded_to_sharepoint, sharepoint_id FROM files WHERE uuid = ?",
             (uuid,),
         ).fetchone()
 
-        if file is None:
-            raise ValueError(f"No file with uuid {uuid}")
+    if file is None:
+        raise UntrackError(404, f"No file with id {uuid}")
 
-        if file["uploaded_to_sharepoint"] == 1:
-            delete_from_sharepoint_by_id(file["sharepoint_id"])
+    deleted = False
+    if file["uploaded_to_sharepoint"] == 1:
+        spid = file["sharepoint_id"]
+        if not spid:
+            raise UntrackError(409, "File is marked as on SharePoint but has no sharepoint_id, so it can't be deleted there")
+        # delete_from_sharepoint_by_id is async: calling it without running it only made a
+        # coroutine (a "never awaited" warning at most), so nothing was deleted and the row
+        # was still cleared. This route is a sync def (FastAPI runs it in a worker thread,
+        # with no event loop), so asyncio.run is safe here
+        try:
+            asyncio.run(delete_from_sharepoint_by_id(spid))
+            deleted = True
+        except Exception as e:
+            code, msg = _graph_error_text(e)
+            if code == 404:
+                print(f"untrack {uuid}: SharePoint item {spid} was already gone")
+            else:
+                traceback.print_exc()
+                raise UntrackError(502, f"SharePoint delete failed ({code or type(e).__name__}): {msg}") from e
 
+    with closing(sqlite3.connect(_db_path())) as conn:
         conn.execute(
             "UPDATE files SET tracked = 0, uploaded_to_sharepoint = 0, sharepoint_id = NULL WHERE uuid = ?",
             (uuid,),
         )
         conn.commit()
+    return {"id": uuid, "tracked": 0, "deleted_from_sharepoint": deleted}
+
+
+# files that "Process with Claude" may send: never run, failed, or skipped (older non-PDF rows;
+# every type goes to Claude now). submit_to_batch takes the same set when given file_ids
+BATCHABLE_STATUSES = ("unscanned", "failed", "skipped")
+
+
+def check_batch_ids(ids: list[str], busy: set[str]) -> tuple[list[str], list[dict]]:
+    """Split the ids the scan manager sent into (accepted, rejected [{id, reason}]).
+    A file already in process is rejected: status 'in progress' (at the Batch API),
+    chunk_status 'queued' (waiting on a chunking batch), or in busy (a submit for it is
+    still running, before its status changes)."""
+    ids = list(dict.fromkeys(i for i in ids if i))
+    if not ids:
+        return [], []
+    with closing(sqlite3.connect(_db_path())) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = {r["uuid"]: r for r in conn.execute(
+            "SELECT uuid, status, COALESCE(chunk_status, '') AS chunk_status,"
+            " COALESCE(tracked, 1) AS tracked FROM files"
+            f" WHERE uuid IN ({','.join('?' * len(ids))})", ids)}
+    accepted, rejected = [], []
+    for fid in ids:
+        r = rows.get(fid)
+        if r is None:
+            reason = "not found"
+        elif fid in busy:
+            reason = "already being sent"
+        elif not r["tracked"]:
+            reason = "untracked"
+        elif r["status"] == "in progress":
+            reason = "already processing"
+        elif r["chunk_status"] == "queued":
+            reason = "already queued for chunking"
+        elif r["status"] not in BATCHABLE_STATUSES:
+            reason = f"already {r['status']}"
+        else:
+            accepted.append(fid)
+            continue
+        rejected.append({"id": fid, "reason": reason})
+    return accepted, rejected
 
 
 

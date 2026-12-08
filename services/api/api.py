@@ -1,12 +1,14 @@
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request, Depends
 import os
+import threading
+import traceback
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from services.api.search import search
 from services.api.claude_search_w_tool import ask_claude, MODEL as DEFAULT_MODEL
 from services.api.claude_search import make_chat_title
-from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_file_data_sp, get_duplicate_pair, set_untracked
+from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_file_data_sp, get_duplicate_pair, set_untracked, UntrackError, check_batch_ids
 from system.paths import file_path
 from services.Claude.batchApi import submit_to_batch
 from services.api.fileroutes import get_file_data_display
@@ -152,7 +154,16 @@ def get_files(status: str | None = Query(None, description=f"one of: {', '.join(
     """Files on the network folder with their processing and SharePoint status."""
     if status is not None and status not in STATUSES:
         raise HTTPException(400, f"Unknown status {status!r}; use one of {list(STATUSES)}")
-    return list_file_listings(status, folder, on_sharepoint, search, limit, offset, root_folder=root)
+    rows = list_file_listings(status, folder, on_sharepoint, search, limit, offset, root_folder=root)
+    # files whose batch submit is still running show as in progress already (docs.db only
+    # says so once their batch is uploaded), so a refresh doesn't offer them again
+    with _SUBMITTING_LOCK:
+        submitting = set(_SUBMITTING)
+    if submitting:
+        for r in rows:
+            if r["id"] in submitting:
+                r["status"] = IN_PROGRESS
+    return rows
 
 
 @app.get("/manager/files/{file_id}")
@@ -195,18 +206,49 @@ def get_duplicates(file_id):
 #this is also uuid
 @app.post("/manager/files/{file_id}/untrack")
 def untrack_file(file_id):
-    """Mark a file as untracked, so it won't be scanned or uploaded to SharePoint."""
-    set_untracked(file_id)
+    """Delete the file from SharePoint (if uploaded), then mark it untracked so it won't be
+    scanned or uploaded again. A failed SharePoint delete answers 502 and changes nothing."""
+    try:
+        return set_untracked(file_id)
+    except UntrackError as e:
+        raise HTTPException(e.status, e.message)
 
 
 
 class SubmitToBatchRequest(BaseModel):
     ids: list[str]
 
+# ids whose submit_to_batch is still running. Their status only turns 'in progress' once
+# their batch is uploaded (after OCR and planning), so a second click in that window
+# would otherwise be accepted again
+_SUBMITTING: set[str] = set()
+_SUBMITTING_LOCK = threading.Lock()
+
+
+def _run_batch(ids: list[str]):
+    try:
+        _, fallback = submit_to_batch(file_ids=ids)
+        if fallback:
+            # too big for the Batch API: set back to unscanned, nothing runs them from here yet
+            print(f"{len(fallback)} files were too large for the Batch API and are unscanned again: {fallback}")
+    except Exception:
+        traceback.print_exc()
+    finally:
+        with _SUBMITTING_LOCK:
+            _SUBMITTING.difference_update(ids)
+
+
 @app.post("/manager/files/batch")
 def submit_files_for_processing(body: SubmitToBatchRequest, bg: BackgroundTasks):
-    bg.add_task(submit_to_batch, file_ids=body.ids)
-    return {"status": "submitting", "count": len(body.ids)}
+    """Send files to Claude (Batch API). Files already in process are left out and come
+    back in rejected with the reason; accepted is what was actually sent."""
+    with _SUBMITTING_LOCK:
+        accepted, rejected = check_batch_ids(body.ids, _SUBMITTING)
+        _SUBMITTING.update(accepted)
+    if accepted:
+        bg.add_task(_run_batch, accepted)
+    return {"status": "submitting" if accepted else "nothing to send",
+            "count": len(accepted), "accepted": accepted, "rejected": rejected}
 
 
 

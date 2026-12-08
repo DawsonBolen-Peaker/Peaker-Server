@@ -34,7 +34,10 @@ from workers.processing.processRequest import process_document
 from system.batchconfig import start_batch, finish_batch
 from system.paths import file_path
 from services.Claude.claude_chunk import is_chunk_request, cut_scan_chunks, save_scan_chunks
-from services.Azure.add_ocr import process_file_intel
+from services.Azure.add_ocr import process_file_intel, doc_intel_enabled
+from system.db.dbfunctions.helpers import is_pdf
+from system.db.dbfunctions.database import FAILED, SKIPPED
+import pandas as pd
 
 # The API allows 100,000 requests / 256 MB per batch. Batches are kept well
 # under that so each upload is quick; a big workload just becomes several
@@ -93,8 +96,14 @@ def submit_to_batch(limit=None, on_event=_no_events, file_ids=None) -> tuple[lis
     ("file", file_id, "in progress", batch_id)."""
     with WORK_LOCK:
         add_new_items()
-        pending = files_with_status(UNSCANNED)
-        if file_ids is not None:
+        if file_ids is None:
+            pending = files_with_status(UNSCANNED)
+        else:
+            # files picked in the scan manager: failed ones (a retry) and skipped ones (older
+            # non-PDF rows) too. The route has already left out anything in progress
+            # (api.check_batch_ids); 'in progress' / scanned rows are never read here
+            pending = pd.concat([files_with_status(s) for s in (UNSCANNED, FAILED, SKIPPED)],
+                                ignore_index=True)
             pending = pending[pending["id"].isin(set(file_ids))]
         if limit:
             pending = pending.head(limit)
@@ -108,15 +117,21 @@ def submit_to_batch(limit=None, on_event=_no_events, file_ids=None) -> tuple[lis
         #I will add a ui guard, but this is just a double check to just run doc intel for any selected files that do not have it
         # (PDFs only: Doc Intel rewrites the PDF's text layer. get_file() has no
         # ocr_service, so the rows are read here with what process_and_write needs.)
-        from system.db.dbfunctions.database import connect
-        with connect() as conn:
-            needs_ocr = [dict(r) for r in conn.execute(
-                "SELECT file_id, uuid, relpath, root_folder, root_folder_id, current_name FROM files"
-                f" WHERE uuid IN ({','.join('?' * len(pending))})"
-                " AND COALESCE(ocr_service, '') != 'doc_intel' AND LOWER(current_name) LIKE '%.pdf'",
-                pending["id"].tolist()).fetchall()]
-        for f in needs_ocr:
-            process_file_intel(f)
+        # Non-PDFs (Word, Excel, PowerPoint, text, images) never go to Doc Intel: build_params
+        # reads them locally (ocr.read_file -> workers/processing/textExtract.py) and sends
+        # that text to Claude. Doc Intel is off until DOC_INTEL_ENABLED=true is in .env;
+        # PDFs are then read with the local OCR (ocr.read_file) like before
+        if doc_intel_enabled():
+            from system.db.dbfunctions.database import connect
+            with connect() as conn:
+                needs_ocr = [dict(r) for r in conn.execute(
+                    "SELECT file_id, uuid, relpath, root_folder, root_folder_id, current_name FROM files"
+                    f" WHERE uuid IN ({','.join('?' * len(pending))})"
+                    " AND COALESCE(ocr_service, '') != 'doc_intel' AND LOWER(current_name) LIKE '%.pdf'",
+                    pending["id"].tolist()).fetchall()]
+            for f in needs_ocr:
+                if is_pdf(f["current_name"]):
+                    process_file_intel(f)
 
 
         ctx = build_context()

@@ -18,10 +18,26 @@ INK_DPI = 40
 LOW_CONFIDENCE = 75          
 BLANK_INK_THRESHOLD = 0.005
 
-client = DocumentIntelligenceClient(
-    endpoint=os.environ["DOCUMENTINTELLIGENCE_ENDPOINT"],
-    credential=AzureKeyCredential(os.environ["DOCUMENTINTELLIGENCE_API_KEY"]),
-)
+def doc_intel_enabled() -> bool:
+    """Doc Intel only runs once DOC_INTEL_ENABLED=true is in .env (with the endpoint and key).
+    Until then files are read with the local OCR / textExtract.py and sent to Claude."""
+    return (os.environ.get("DOC_INTEL_ENABLED", "").strip().lower() in ("1", "true", "yes")
+            and bool(os.environ.get("DOCUMENTINTELLIGENCE_ENDPOINT"))
+            and bool(os.environ.get("DOCUMENTINTELLIGENCE_API_KEY")))
+
+
+_client = None
+
+
+def get_client() -> DocumentIntelligenceClient:
+    """Made on first use, so the server still starts when the Doc Intel settings aren't in .env."""
+    global _client
+    if _client is None:
+        _client = DocumentIntelligenceClient(
+            endpoint=os.environ["DOCUMENTINTELLIGENCE_ENDPOINT"],
+            credential=AzureKeyCredential(os.environ["DOCUMENTINTELLIGENCE_API_KEY"]),
+        )
+    return _client
 
 
 def get_ink_pages(path):
@@ -73,7 +89,7 @@ def doc_intel_scan(doc):
     # relpath is relative to the file's own root (Locomotive_Scans, Product Info Library, ...)
     path = file_path(doc)
     with open(path, "rb") as f:
-        poller = client.begin_analyze_document("prebuilt-read", body=f)
+        poller = get_client().begin_analyze_document("prebuilt-read", body=f)
         result = poller.result()
     rows = get_page_confidence_scores(path, result)
     save_pages(doc["uuid"], "doc_intel", [{k: v for k, v in r.items() if k not in ("angle", "words")} for r in rows])
@@ -158,7 +174,7 @@ def fix_orientation(path, pages_info):
 
 def analyze(path):
     with open(path, "rb") as f:
-        return client.begin_analyze_document("prebuilt-read", body=f).result()
+        return get_client().begin_analyze_document("prebuilt-read", body=f).result()
      
 
 def write_text_layer(path, result):
@@ -199,7 +215,7 @@ def write_text_layer(path, result):
 
 def analyze(path):
     with open(path, "rb") as f:
-        return client.begin_analyze_document("prebuilt-read", body=f).result()
+        return get_client().begin_analyze_document("prebuilt-read", body=f).result()
 
 
 def process_and_write(doc):
