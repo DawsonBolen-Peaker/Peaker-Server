@@ -226,6 +226,21 @@ def check_batch_ids(ids: list[str], busy: set[str]) -> tuple[list[str], list[dic
 
 
 
+#takes uuid (most things in scan manager do)
+
+#setting the others untracked is all set, the extras are sent through the untrack route from the client, this will just correct the new one where we need to set status to unscanned and error to None
+def duplicate_fix(id):
+     with closing(sqlite3.connect(_db_path())) as conn:
+         conn.execute("UPDATE files SET status = ?, error = ? WHERE uuid = ?",
+                      ("unscanned", "", id))
+         conn.commit()
+
+
+
+
+
+
+
 #Actually i may just be able to use this one rn
 
 

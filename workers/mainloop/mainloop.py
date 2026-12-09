@@ -60,7 +60,7 @@ job_states = ["claude_batching", "sharepoint_sync", "claude_processing", "doc_in
 def startSever():
     uvicorn.run("app.api:app", host="127.0.0.1", port=8000, log_level="info")
 
-def mainLoop():
+def main_loop():
     while not _stop.is_set():
         if WORK_LOCK.acquire(blocking=False):
             try:

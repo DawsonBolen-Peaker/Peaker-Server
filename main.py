@@ -7,6 +7,8 @@ from workers.processing.localScan import preview
 from services.Claude.batchApi import BatchPoller, check_batches
 from workers.processing.runner import run_all, uses_batch, BATCH_THRESHOLD, estimate
 from services.SharePoint.sharepoint_manager import sync_to_sharepoint
+from workers.mainloop.mainloop import main_loop
+import threading
 
 import uvicorn
 
@@ -20,6 +22,7 @@ def startup():
 if __name__ == "__main__":
     multiprocessing.freeze_support()  
     startup()
+    threading.Thread(target=main_loop, daemon=True).start()
     uvicorn.run("services.api.api:app", host="127.0.0.1", port=8000, log_level="info")
 
 

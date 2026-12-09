@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from services.api.search import search
 from services.api.claude_search_w_tool import ask_claude, MODEL as DEFAULT_MODEL
 from services.api.claude_search import make_chat_title
-from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_file_data_sp, get_duplicate_pair, set_untracked, UntrackError, check_batch_ids
+from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_file_data_sp, get_duplicate_pair, set_untracked, UntrackError, check_batch_ids, duplicate_fix
 from system.paths import file_path
 from services.Claude.batchApi import submit_to_batch
 from services.api.fileroutes import get_file_data_display
@@ -251,5 +251,9 @@ def submit_files_for_processing(body: SubmitToBatchRequest, bg: BackgroundTasks)
             "count": len(accepted), "accepted": accepted, "rejected": rejected}
 
 
+
+@app.post("/manager/files/{file_id}/fixduplicate")
+def fixDuplicate(file_id):
+    duplicate_fix(file_id)
 
 
