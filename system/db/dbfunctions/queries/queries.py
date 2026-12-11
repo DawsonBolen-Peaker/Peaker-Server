@@ -94,7 +94,8 @@ LISTING_COLUMNS = """f.uuid AS id, f.current_name AS name, f.original_name, f.re
                      COALESCE(d.relpath, '') AS folder, f.status, f.error,
                      f.uploaded_to_sharepoint, f.sharepoint_id, f.sharepoint_tagged, f.sharepoint_error, f.doc_type, f.departments,
                      f.pages_removed, f.added_at, f.scanned_at, f.ocr_service, f.ocr_status,
-                     f.system_version, f.page_count, f.image_pages, f.cost_usd, f.chunked, COALESCE(f.chunk_status, '') AS chunk_status, f.chunk_error"""
+                     f.system_version, f.page_count, f.image_pages, f.cost_usd, f.chunked, COALESCE(f.chunk_status, '') AS chunk_status, f.chunk_error,
+                     COALESCE(f.can_reprocess, 0) AS can_reprocess, COALESCE(f.reprocessed, 0) AS reprocessed"""
 
 
 def list_file_listings(status: str | None = None, folder: str | None = None, on_sharepoint: bool | None = None,

@@ -179,7 +179,7 @@ def add_new_items() -> list[str]:
                 conn.execute(
                     "INSERT INTO files (uuid, relpath, original_name, current_name, folder_id, status, sha256, error,"
                     " added_at, ocr_status, ocr_service, system_version, root_folder, root_folder_id, page_count,"
-                    " tracked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                    " tracked, can_reprocess, reprocessed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0)",
                     (pdf_id if pdf_id and not taken else str(uuid.uuid4()), relpath, original_name, p.name,
                      folder_id_for(conn, relpath, root_name), status, digest, error, now(),
                      ocr_status, OCR_BY_SCANNER if ocr_status == OCR_SCANNED else None, SYSTEM_VERSION,

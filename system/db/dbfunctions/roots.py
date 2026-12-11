@@ -67,18 +67,27 @@ def load_roots() -> list[dict]:
         return list(_roots)
 
 
+def _find(match):
+    """The first cached root that matches; when none does, the table is read
+    again once (a root added since the cache was filled, e.g. by /manager/add_root)."""
+    root = next((r for r in load_roots() if match(r)), None)
+    if root is None:
+        root = next((r for r in refresh_roots() if match(r)), None)
+    return root
+
+
 def root_by_id(root_id):
     try:
         root_id = int(root_id)
     except (TypeError, ValueError):
         return None
-    return next((r for r in load_roots() if r["id"] == root_id), None)
+    return _find(lambda r: r["id"] == root_id)
 
 
 def root_by_name(name):
     if not isinstance(name, str) or not name:
         return None
-    return next((r for r in load_roots() if r["root_name"].casefold() == name.casefold()), None)
+    return _find(lambda r: r["root_name"].casefold() == name.casefold())
 
 
 def root_of_row(row):

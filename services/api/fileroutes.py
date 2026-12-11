@@ -246,13 +246,45 @@ def get_root_folders():
 
 
 
+class RootFolderError(ValueError):
+    """add_root_folder refused the root; the message says why (send it back as a 400/409)."""
+
+
 def add_root_folder(relpath, strictness, root_name):
+    r"""Add a row to root_folders. relpath is the path after \\<ip>\ including the
+    share (PSIMain\...). Refuses (RootFolderError) a root that is already there, one
+    inside or around another root (its files would be ingested twice and all marked
+    duplicate), and one whose name another root has (files/folders are matched to
+    their root by root_folder name in several places, so names must be unique)."""
+    from pathlib import PureWindowsPath
+    from system.db.dbfunctions.roots import refresh_roots
+    parts = [p for p in PureWindowsPath(str(relpath).replace("/", "\\")).parts if p not in ("", ".", "\\")]
+    relpath = "\\".join(p.strip("\\") for p in parts)
+    root_name = (root_name or (parts[-1] if parts else "")).strip()
+    if len(parts) < 2 or not root_name:
+        raise RootFolderError(f"Pick a folder inside the share, not {relpath!r}")
+    if strictness not in (1, 2, 3):
+        raise RootFolderError(f"strictness must be 1, 2 or 3, not {strictness!r}")
+    new = [p.casefold() for p in parts]
     with closing(sqlite3.connect(_db_path())) as conn:
+        conn.row_factory = sqlite3.Row
+        for r in conn.execute("SELECT id, relpath, root_name FROM root_folders"):
+            old = [p.casefold() for p in PureWindowsPath(str(r["relpath"]).replace("/", "\\")).parts]
+            short = min(len(old), len(new))
+            if old == new:
+                raise RootFolderError(f"{relpath} is already a root")
+            if old[:short] == new[:short]:
+                raise RootFolderError(f"{relpath} is inside or around the root {r['relpath']}")
+            if (r["root_name"] or "").casefold() == root_name.casefold():
+                raise RootFolderError(f"Another root ({r['relpath']}) is already called {root_name!r}")
         cur = conn.execute(
             "INSERT INTO root_folders (root_name, relpath, strictness) VALUES (?, ?, ?)",
             (root_name, relpath, strictness),
         )
         conn.commit()
+        new_id = cur.lastrowid
+    refresh_roots()
+    return new_id
  
 
 
