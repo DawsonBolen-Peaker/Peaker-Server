@@ -1,6 +1,7 @@
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Query, Request, Depends
 import os
 import threading
+from pathlib import PureWindowsPath
 import traceback
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -8,10 +9,13 @@ from pydantic import BaseModel
 from services.api.search import search
 from services.api.claude_search_w_tool import ask_claude, MODEL as DEFAULT_MODEL
 from services.api.claude_search import make_chat_title
-from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_file_data_sp, get_duplicate_pair, set_untracked, UntrackError, check_batch_ids, duplicate_fix
+from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_root_folders, get_file_data_sp, get_duplicate_pair, set_untracked, UntrackError, check_batch_ids, duplicate_fix, add_root_folder
 from system.paths import file_path
 from services.Claude.batchApi import submit_to_batch
 from services.api.fileroutes import get_file_data_display
+from system.db.dbfunctions.database import WORK_LOCK
+
+from system.db.dbfunctions.files import add_new_items
 
 from fastapi import APIRouter, HTTPException, Query, Header
 
@@ -21,10 +25,13 @@ from system.db.dbfunctions.queries.queries import (list_file_listings, file_list
                                                    sharepoint_counts, duplicate_listings)
 STATUSES = (UNSCANNED, SCANNED, IN_PROGRESS, FAILED, DUPLICATE, SKIPPED)
 
+
 # Sign-in check for every route (services/api/auth.py). Set AUTH_ENABLED=false in
 # server/.env to turn it off. Missing header -> 401, bad token -> 401, no scope -> 403,
 # and the reason is printed in the server window.
 from services.api.auth import require_user
+from pathlib import Path
+
 
 
 
@@ -47,7 +54,9 @@ app.add_middleware(CORSMiddleware,
 
 # scan manager routes: /api/manager/files, /api/manager/files/{file_id}, /api/manager/folders, /api/manager/status
 
+net_ip = os.environ.get("NETWORK_IP")
 
+netowrk_base_dir = Path(fr"\\{net_ip}\PSIMain")
 
 # @app.get("/files/{file_id}/content")
 # def get_file_content(file_id: str):
@@ -256,4 +265,54 @@ def submit_files_for_processing(body: SubmitToBatchRequest, bg: BackgroundTasks)
 def fixDuplicate(file_id):
     duplicate_fix(file_id)
 
+
+@app.get("/manager/roots")
+def fetch_root_folders():
+    roots = get_root_folders()
+    return roots
+
+
+@app.get("/manager/browse")
+def browse(path: str = ""):
+    target = (netowrk_base_dir / path).resolve()
+    # security: refuse anything that escapes the base folder
+    if not target.is_relative_to(netowrk_base_dir.resolve()):
+        raise HTTPException(status_code=400, detail="Invalid path")
+    if not target.is_dir():
+        raise HTTPException(status_code=404, detail="Not a folder")
+    #also should skip current roots and eventually check if a parent of a root is added. but i won't worry about this quite yet
+    folders = sorted(
+        p.name for p in target.iterdir()
+        if p.is_dir() and not p.name.startswith(".")
+    )
+    return {
+        "path": str(target.relative_to(netowrk_base_dir.resolve())),
+        "folders": folders,
+    }
+
+class add_root_body(BaseModel):
+    path: str
+    strictness: int
+
+
+def _ingest_when_free():
+    with WORK_LOCK:
+        add_new_items()
+
+#we have to append PSIMain to it
+@app.post("/manager/add_root")
+def add_root(body: add_root_body, bg: BackgroundTasks):
+    p = PureWindowsPath(body.path)
+    name = p.name
+    relpath = str(PureWindowsPath("PSIMain") / p)   # PSIMain\Projects\2025
+    add_root_folder(
+    relpath=relpath,
+    strictness=body.strictness,
+    root_name=name,
+    )
+
+    bg.add_task(_ingest_when_free)
+    return {"ok": True, "queued": True}
+    
+  
 

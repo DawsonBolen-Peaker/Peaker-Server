@@ -31,6 +31,7 @@ from services.SharePoint.sharepoint_manager import sync_to_sharepoint
 from services.SharePoint.searchSharepoint import maybe_check_failed_uploads
 import uvicorn
 import threading
+import traceback
 
 from system.db.dbfunctions.database import WORK_LOCK
 
@@ -60,25 +61,49 @@ job_states = ["claude_batching", "sharepoint_sync", "claude_processing", "doc_in
 def startSever():
     uvicorn.run("app.api:app", host="127.0.0.1", port=8000, log_level="info")
 
+# def main_loop():
+#     while not _stop.is_set():
+#         if WORK_LOCK.acquire(blocking=False):
+#             try:
+#                 check_batches()
+#                 sync_to_sharepoint()
+#                 add_new_items()
+#                 skipping this for now
+#                 process_files() 
+#             finally:
+#                 WORK_LOCK.release()
+#         else:
+#             print("busy")
+#         _stop.wait(30)
+
+
+
+
+
 def main_loop():
     while not _stop.is_set():
         if WORK_LOCK.acquire(blocking=False):
             try:
-                check_batches()
-                sync_to_sharepoint()
-                add_new_items()
-                #process_files() skipping for now, i'll have any batches sent do this first
+                for step in (check_batches, sync_to_sharepoint, add_new_items):
+                    try:
+                        step()
+                    except Exception:
+                        print(f"[mainloop] {step.__name__} failed")
+                        traceback.print_exc()
             finally:
                 WORK_LOCK.release()
         else:
             print("busy")
         _stop.wait(30)
 
+
+
+
    
 if __name__ == "__main__":
     def onStart():
         startSever()
-        threading.Thread(target=mainLoop, daemon=True).start()
+        threading.Thread(target=main_loop, daemon=True).start()
 
 
 

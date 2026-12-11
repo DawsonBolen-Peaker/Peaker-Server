@@ -236,6 +236,24 @@ def duplicate_fix(id):
          conn.commit()
 
 
+def get_root_folders():
+      with closing(sqlite3.connect(_db_path())) as conn:
+          conn.row_factory = sqlite3.Row
+          roots = conn.execute("SELECT * FROM root_folders").fetchall()
+          print(roots)
+          print(type(roots))
+          return [dict(row) for row in roots]
+
+
+
+def add_root_folder(relpath, strictness, root_name):
+    with closing(sqlite3.connect(_db_path())) as conn:
+        cur = conn.execute(
+            "INSERT INTO root_folders (root_name, relpath, strictness) VALUES (?, ?, ?)",
+            (root_name, relpath, strictness),
+        )
+        conn.commit()
+ 
 
 
 
