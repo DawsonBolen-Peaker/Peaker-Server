@@ -7,7 +7,9 @@ from pathlib import Path
 # The repo's top folder is the import root (main.py runs "services.api.api:app" from there),
 # so imports start at services. / system. / workers.
 from services.api.search import _db_path
-from system.db.dbfunctions.queries.queries import LISTING_COLUMNS
+from system.db.dbfunctions.queries.queries import LISTING_COLUMNS, duplicate_group
+from system.db.dbfunctions.database import connect
+from system.db.dbfunctions.helpers import FILE_TYPE_GROUPS, tracked_types_json, tracked_groups
 from services.SharePoint.SharePointApi import delete_from_sharepoint_by_id
 
 
@@ -102,27 +104,11 @@ def new_initial_load():
 
 #this actually uses uuid
 def get_duplicate_pair(file_id: str):
-    with closing(sqlite3.connect(_db_path())) as conn:
-        conn.row_factory = sqlite3.Row
-
-        row = conn.execute(
-            "SELECT sha256 FROM files WHERE uuid = ?",  # use whichever column matches doc.id
-            (file_id,),
-        ).fetchone()
-
-        if row is None or row["sha256"] is None:
-            return []
-
-        # the same shape as /manager/files (id, name, relpath, ...), so the client's
-        # PSIDocument fields work. SELECT * gave uuid/current_name, so doc.id was undefined
-        # and the preview asked for /files/undefined/content. The clicked file comes first
-        rows = conn.execute(
-            f"SELECT {LISTING_COLUMNS} FROM files f LEFT JOIN folders d ON d.folder_id = f.folder_id"
-            " WHERE f.sha256 = ? ORDER BY f.uuid = ? DESC, f.added_at, f.relpath",
-            (row["sha256"], file_id),
-        ).fetchall()
-
-        return [dict(r) for r in rows]
+    """The clicked file first, then every tracked file with the same content, matched on
+    sha256 or original_footprint (queries.duplicate_group: each file once, so the same
+    pair never shows twice). The same shape as /manager/files. [] when there is no such file."""
+    with connect() as conn:
+        return duplicate_group(conn, file_id) or []
 
 
 
@@ -184,6 +170,42 @@ def set_untracked(uuid: str) -> dict:
     return {"id": uuid, "tracked": 0, "deleted_from_sharepoint": deleted}
 
 
+def set_tracked(uuid: str) -> dict:
+    """Track an untracked file again (the scan manager's Untracked tab). It keeps its
+    status: an unscanned one waits to be processed, a scanned one goes up to SharePoint
+    on the next sync (untracking took it off), a duplicate shows under Needs attention.
+    Refused (UntrackError 409) when the file is gone from disk."""
+    from system.paths import file_path
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM files WHERE uuid = ?", (uuid,)).fetchone()
+        if row is None:
+            raise UntrackError(404, f"No file with id {uuid}")
+        if not file_path(row).is_file():
+            raise UntrackError(409, f"{row['current_name']} isn't on the network folder anymore, so it can't be tracked")
+        conn.execute("UPDATE files SET tracked = 1 WHERE file_id = ?", (row["file_id"],))
+    return {"id": uuid, "tracked": 1}
+
+
+def untrack_duplicate_group(uuid: str) -> dict:
+    """Untrack this file and every tracked file with the same content (the duplicate
+    preview's "Untrack all"). Only when none of them is on SharePoint or in process;
+    otherwise nothing changes (UntrackError 409) and the client says why."""
+    with connect() as conn:
+        group = duplicate_group(conn, uuid)
+        if group is None:
+            raise UntrackError(404, f"No file with id {uuid}")
+        group = [g for g in group if g["tracked"]]
+        on_sp = [g["name"] for g in group if g["uploaded_to_sharepoint"]]
+        if on_sp:
+            raise UntrackError(409, "On SharePoint, untrack it on its own first: " + ", ".join(on_sp))
+        busy = [g["name"] for g in group if g["status"] == "in progress" or g["chunk_status"] == "queued"]
+        if busy:
+            raise UntrackError(409, "Still processing: " + ", ".join(busy))
+        ids = [g["id"] for g in group]
+        conn.executemany("UPDATE files SET tracked = 0 WHERE uuid = ?", [(i,) for i in ids])
+    return {"untracked": ids}
+
+
 # files that "Process with Claude" may send: never run, failed, or skipped (older non-PDF rows;
 # every type goes to Claude now). submit_to_batch takes the same set when given file_ids
 BATCHABLE_STATUSES = ("unscanned", "failed", "skipped")
@@ -237,12 +259,20 @@ def duplicate_fix(id):
 
 
 def get_root_folders():
+      """Every root, plus file_types: the type groups it tracks (["all"] or e.g. ["pdf", "img"])."""
       with closing(sqlite3.connect(_db_path())) as conn:
           conn.row_factory = sqlite3.Row
-          roots = conn.execute("SELECT * FROM root_folders").fetchall()
-          print(roots)
-          print(type(roots))
-          return [dict(row) for row in roots]
+          roots = [dict(row) for row in conn.execute("SELECT * FROM root_folders")]
+      for r in roots:
+          r["file_types"] = tracked_groups(r.get("file_types_tracked"))
+      return roots
+
+
+def file_type_groups() -> list[dict]:
+    """The file types a root can track, for the root folder popup's dropdown
+    (helpers.FILE_TYPE_GROUPS: the same list ingest checks)."""
+    return [{"key": k, "label": g["label"], "extensions": [e.lstrip(".") for e in g["extensions"]]}
+            for k, g in FILE_TYPE_GROUPS.items()]
 
 
 
@@ -250,12 +280,14 @@ class RootFolderError(ValueError):
     """add_root_folder refused the root; the message says why (send it back as a 400/409)."""
 
 
-def add_root_folder(relpath, strictness, root_name):
+def add_root_folder(relpath, strictness, root_name, file_types=None):
     r"""Add a row to root_folders. relpath is the path after \\<ip>\ including the
     share (PSIMain\...). Refuses (RootFolderError) a root that is already there, one
     inside or around another root (its files would be ingested twice and all marked
     duplicate), and one whose name another root has (files/folders are matched to
-    their root by root_folder name in several places, so names must be unique)."""
+    their root by root_folder name in several places, so names must be unique).
+    file_types: group keys or extensions to pick up there (["all"] / None = every type),
+    stored in file_types_tracked as extensions (helpers.tracked_types_json)."""
     from pathlib import PureWindowsPath
     from system.db.dbfunctions.roots import refresh_roots
     parts = [p for p in PureWindowsPath(str(relpath).replace("/", "\\")).parts if p not in ("", ".", "\\")]
@@ -265,7 +297,13 @@ def add_root_folder(relpath, strictness, root_name):
         raise RootFolderError(f"Pick a folder inside the share, not {relpath!r}")
     if strictness not in (1, 2, 3):
         raise RootFolderError(f"strictness must be 1, 2 or 3, not {strictness!r}")
+    try:
+        types_json = tracked_types_json(file_types)
+    except ValueError as e:
+        raise RootFolderError(str(e))
     new = [p.casefold() for p in parts]
+    with connect():
+        pass        # brings an older docs.db up to date first (adds file_types_tracked)
     with closing(sqlite3.connect(_db_path())) as conn:
         conn.row_factory = sqlite3.Row
         for r in conn.execute("SELECT id, relpath, root_name FROM root_folders"):
@@ -278,8 +316,8 @@ def add_root_folder(relpath, strictness, root_name):
             if (r["root_name"] or "").casefold() == root_name.casefold():
                 raise RootFolderError(f"Another root ({r['relpath']}) is already called {root_name!r}")
         cur = conn.execute(
-            "INSERT INTO root_folders (root_name, relpath, strictness) VALUES (?, ?, ?)",
-            (root_name, relpath, strictness),
+            "INSERT INTO root_folders (root_name, relpath, strictness, file_types_tracked) VALUES (?, ?, ?, ?)",
+            (root_name, relpath, strictness, types_json),
         )
         conn.commit()
         new_id = cur.lastrowid

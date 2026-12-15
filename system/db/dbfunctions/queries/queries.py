@@ -95,18 +95,18 @@ LISTING_COLUMNS = """f.uuid AS id, f.current_name AS name, f.original_name, f.re
                      f.uploaded_to_sharepoint, f.sharepoint_id, f.sharepoint_tagged, f.sharepoint_error, f.doc_type, f.departments,
                      f.pages_removed, f.added_at, f.scanned_at, f.ocr_service, f.ocr_status,
                      f.system_version, f.page_count, f.image_pages, f.cost_usd, f.chunked, COALESCE(f.chunk_status, '') AS chunk_status, f.chunk_error,
-                     COALESCE(f.can_reprocess, 0) AS can_reprocess, COALESCE(f.reprocessed, 0) AS reprocessed, COALESCE(f.tracked, 0) AS untracked"""
+                     COALESCE(f.can_reprocess, 0) AS can_reprocess, COALESCE(f.reprocessed, 0) AS reprocessed, COALESCE(f.tracked, 1) AS tracked"""
 
 
 def list_file_listings(status: str | None = None, folder: str | None = None, on_sharepoint: bool | None = None,
                        search: str | None = None, limit: int | None = None, offset: int = 0,
-                       root_folder: str | None = None) -> list[dict]:
+                       root_folder: str | None = None, include_untracked: bool = False) -> list[dict]:
     """Files in docs.db, filtered by any of: processing status, root, folder relpath
     (that folder only, not subfolders), whether they're on SharePoint, and part of the name.
     (The scan manager's list_files; queries.list_files above is the scripts' DataFrame version.)
-    Only tracked files (tracked = 0 rows are untracked or stale, the scan manager never shows them).
-    file_listing and duplicate_listings below still return untracked rows."""
-    where, params = ["COALESCE(f.tracked, 1) = 1"], []
+    Only tracked files, unless include_untracked (the scan manager's Untracked tab; each row
+    says which in its tracked column). file_listing below still returns untracked rows."""
+    where, params = ([] if include_untracked else ["COALESCE(f.tracked, 1) = 1"]), []
     if status is not None:
         where.append("f.status = ?")
         params.append(status)
@@ -138,20 +138,39 @@ def file_listing(file_id: str):
     return dict(row) if row else None
 
 
-def duplicate_listings(file_id: str) -> list[dict] | None:
-    """The other files with the same content (sha256) as this one (by uuid), in the
-    list_file_listings shape. A duplicate gets its original, an original its copies.
-    None when there is no file with that uuid."""
-    with connect() as conn:
-        row = conn.execute("SELECT file_id, sha256 FROM files WHERE uuid = ?", (file_id,)).fetchone()
-        if row is None:
-            return None
-        if not row["sha256"]:
-            return []
+def duplicate_group(conn, file_id: str) -> list[dict] | None:
+    """This file (by uuid) and every tracked file with the same content, in the
+    list_file_listings shape, this file first. Same content = any of its two hashes
+    (sha256 now, original_footprint as first found) equal to any of another file's,
+    so a processed file still matches an unprocessed copy. One query with OR, so
+    each file is in the list once however many hashes match. None when there is
+    no file with that uuid."""
+    row = conn.execute("SELECT * FROM files WHERE uuid = ?", (file_id,)).fetchone()
+    if row is None:
+        return None
+    keys = row.keys()
+    hashes = sorted({h for h in (row["sha256"], row["original_footprint"] if "original_footprint" in keys else None)
+                     if h})
+    if not hashes:
         return [dict(r) for r in conn.execute(
             f"SELECT {LISTING_COLUMNS} FROM files f LEFT JOIN folders d ON d.folder_id = f.folder_id"
-            " WHERE f.sha256 = ? AND f.file_id != ? ORDER BY f.added_at, f.root_folder, f.relpath",
-            (row["sha256"], row["file_id"]))]
+            " WHERE f.file_id = ?", (row["file_id"],))]
+    marks = ",".join("?" * len(hashes))
+    return [dict(r) for r in conn.execute(
+        f"SELECT {LISTING_COLUMNS} FROM files f LEFT JOIN folders d ON d.folder_id = f.folder_id"
+        f" WHERE (f.sha256 IN ({marks}) OR f.original_footprint IN ({marks}))"
+        " AND (COALESCE(f.tracked, 1) = 1 OR f.file_id = ?)"
+        " ORDER BY f.file_id = ? DESC, f.added_at, f.root_folder, f.relpath",
+        (*hashes, *hashes, row["file_id"], row["file_id"]))]
+
+
+def duplicate_listings(file_id: str) -> list[dict] | None:
+    """The other tracked files with the same content as this one (by uuid), see
+    duplicate_group. A duplicate gets its original, an original its copies.
+    None when there is no file with that uuid."""
+    with connect() as conn:
+        group = duplicate_group(conn, file_id)
+    return None if group is None else [r for r in group if r["id"] != file_id]
 
 
 def list_folders() -> list[dict]:

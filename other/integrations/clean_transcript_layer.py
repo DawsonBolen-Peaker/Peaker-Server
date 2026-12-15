@@ -871,10 +871,12 @@ def process(conn, row, ip, args, log: Log, out_dir: Path) -> bool:
                     f"INSERT INTO chunks ({', '.join(CHUNK_COLUMNS)}) VALUES ({', '.join('?' * len(CHUNK_COLUMNS))})",
                     [tuple(row["file_id"] if k == "file_id" else c.get(k) for k in CHUNK_COLUMNS) for c in new])
                 conn.execute("UPDATE files SET chunked = 1, chunk_status = 'done', chunk_error = '',"
-                             " chunked_at = ?, chunk_count = ?, sha256 = ? WHERE file_id = ?",
+                             " chunked_at = ?, chunk_count = ?, original_footprint = COALESCE(original_footprint, sha256),"
+                             " sha256 = ? WHERE file_id = ?",
                              (now(), len(new), new_sha, row["file_id"]))
                 for r, _ in targets[1:]:
-                    conn.execute("UPDATE files SET sha256 = ? WHERE file_id = ?", (new_sha, r["file_id"]))
+                    conn.execute("UPDATE files SET original_footprint = COALESCE(original_footprint, sha256),"
+                                 " sha256 = ? WHERE file_id = ?", (new_sha, r["file_id"]))
                 while temps:
                     tmp, p = temps[0]
                     os.replace(tmp, p)

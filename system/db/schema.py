@@ -62,7 +62,17 @@ root_folders  the top folders files come from, one row each. relpath is the
            3  never renamed or moved (default)
          files.root_folder_id and folders.root_folder_id point here.
 files.tracked  1 = scanned and uploaded as usual; 0 = left alone (untracked in
-         the scan manager, or a stale row whose file is gone).
+         the scan manager, or a stale row whose file is gone). The scan manager's
+         Untracked tab can track it again (POST /manager/files/{id}/track).
+files.original_footprint  sha256 of the file as it was first found. sha256
+         changes when processing rebuilds the file; this never does, so
+         duplicates are still found after processing. Duplicate checks match
+         either column against either column.
+root_folders.file_types_tracked  which file types ingest picks up in that
+         root: a JSON array of lowercase extensions without dots, e.g.
+         ["pdf"], or ["all"]. NULL / '' / [] also mean all. Group names
+         (pdf, docx, xls, ppt, img, txt; FILE_TYPE_GROUPS in
+         system/db/dbfunctions/helpers.py) are accepted too.
 """
 
 SCHEMA = """
@@ -190,6 +200,12 @@ ADDED_COLUMNS = {
         "sharepoint_checked_at": "TEXT",                # last time a failed upload was looked for on SharePoint
         "root_folder_id": "INTEGER REFERENCES root_folders(id)",
         "tracked": "INTEGER NOT NULL DEFAULT 1",        # 0 = not scanned or uploaded (see the docstring)
+        "can_reprocess": "INTEGER NOT NULL DEFAULT 0",  # old file allowed a full redo
+        "reprocessed": "INTEGER NOT NULL DEFAULT 0",
+        "original_footprint": "TEXT",                   # sha256 when first found, never changed (see the docstring)
+    },
+    "root_folders": {
+        "file_types_tracked": "TEXT",                   # JSON array of extensions, ["all"] / NULL = all
     },
     "batches": {
         "api": "TEXT",                                  # 'batch' (Message Batches) or 'regular'
@@ -212,6 +228,7 @@ ADDED_COLUMNS = {
 INDEXES_ON_ADDED = """
 CREATE INDEX IF NOT EXISTS files_sharepoint ON files (uploaded_to_sharepoint);
 CREATE INDEX IF NOT EXISTS files_chunked ON files (chunked);
+CREATE INDEX IF NOT EXISTS files_original_footprint ON files (original_footprint);
 """
 
 # Search chunks. Run after the files columns are in place (database.connect).

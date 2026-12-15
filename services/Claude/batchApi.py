@@ -15,7 +15,7 @@ Two kinds of Message Batches come back here: scan batches (this file, meta
 check_batches() checks both, and each side skips the other's requests
 (claude_chunk.is_chunk_request), so a result always goes to the right workflow.
 """
-import json, shutil, tempfile, threading
+import json, shutil, tempfile, threading, traceback
 import anthropic
 from collections import defaultdict
 from datetime import datetime
@@ -44,6 +44,12 @@ import pandas as pd
 # batches, and one large PDF's chunks can be spread across batches too.
 MAX_REQUESTS_PER_BATCH = 10_000
 MAX_BATCH_BYTES = 150 * 1024 * 1024
+# checks in a row that may fail to read a file's results (network, a batch the API
+# no longer has, the share being down) before the file is marked failed. Before
+# this, one error there made every check raise before the jobs were saved, so the
+# main loop retried the same files every 30 seconds forever, and the chunk batches
+# (checked after the scan batches) were never checked at all
+MAX_APPLY_ATTEMPTS = 5
 UPLOAD_TIMEOUT = 30 * 60        # seconds allowed for one batch upload
 POLL_SECONDS = 30
 
@@ -147,11 +153,14 @@ def submit_to_batch(limit=None, on_event=_no_events, file_ids=None) -> tuple[lis
             for batch_id, reqs in _create_batches(group):
                 ids = {r["custom_id"].rpartition("_")[0] for r in reqs}
                 if batch_id is None:
-                    # Too big for the Batch API: the regular API handles it instead.
-                    for file_id in ids:
-                        print(f"{jobs['files'][file_id]['relpath']}: too large for the Batch API, "
+                    # Too big for the Batch API: the regular API handles it instead. A file
+                    # split into several requests can come through here more than once
+                    # (each of its requests rejected alone), so it may be gone from jobs
+                    # already; jobs['files'][file_id] was a KeyError that stopped the submit
+                    for file_id in ids - fallback:
+                        info = jobs["files"].pop(file_id, None)
+                        print(f"{info['relpath'] if info else file_id}: too large for the Batch API, "
                               "will run with the regular API")
-                        jobs["files"].pop(file_id, None)
                     fallback.update(ids)
                     continue
                 ids -= fallback
@@ -243,29 +252,55 @@ def _error_text(result) -> str:
     return f"batch request {result.type}"          # canceled / expired
 
 
-def apply_results(file_ids: list, jobs: dict, on_event=_no_events) -> tuple[int, int]:
-    """Apply results for files whose batches have all ended. Returns (processed, failed)."""
+def apply_results(file_ids: list, jobs: dict, on_event=_no_events) -> tuple[int, int, dict]:
+    """Apply results for files whose batches have all ended. Returns (processed, failed,
+    unread): unread is {file_id: error} for files whose results couldn't be read this
+    time (left alone, check_scan_batches retries them)."""
     client = get_client()
     wanted = set(file_ids)
     outcomes = defaultdict(dict)                    # file_id -> {chunk_index: record | error str}
     usage = defaultdict(lambda: empty_usage("batch"))   # file_id -> what its requests were billed
     batch_ids = {b for fid in wanted for b in jobs["files"][fid]["chunk_batches"]}
+    unread_batches = {}                             # batch_id -> error
     for batch_id in sorted(batch_ids):
-        for item in client.messages.batches.results(batch_id):
-            if is_chunk_request(item.custom_id):
-                continue                            # a chunking request: chunkBatchApi handles those
-            file_id, _, idx = item.custom_id.rpartition("_")
-            if file_id not in wanted:
-                continue
-            if item.result.type == "succeeded":
-                add_usage(usage[file_id], usage_of(item.result.message, "batch"))
-                try:
-                    outcomes[file_id][int(idx)] = extract_record(item.result.message, item.custom_id)
-                except Exception as e:
-                    outcomes[file_id][int(idx)] = str(e)
-            else:
-                outcomes[file_id][int(idx)] = _error_text(item.result)
+        try:
+            _read_results(client, batch_id, wanted, outcomes, usage)
+        except Exception as e:
+            print(f"Could not read the results of batch {batch_id}: {e}")
+            unread_batches[batch_id] = str(e)
+    # a file split across batches needs every one of them
+    unread = {fid: unread_batches[b] for fid in wanted for b in jobs["files"][fid]["chunk_batches"]
+              if b in unread_batches}
+    file_ids = [fid for fid in file_ids if fid not in unread]
+    if not file_ids:
+        return 0, 0, unread
+    for fid in unread:
+        outcomes.pop(fid, None)
+        usage.pop(fid, None)
+    done, failed = _apply_outcomes(file_ids, jobs, outcomes, usage,
+                                   batch_ids - {b for b in unread_batches}, on_event)
+    return done, failed, unread
 
+
+def _read_results(client, batch_id, wanted, outcomes, usage) -> None:
+    """Every scan result in one batch for the wanted files, into outcomes / usage."""
+    for item in client.messages.batches.results(batch_id):
+        if is_chunk_request(item.custom_id):
+            continue                            # a chunking request: chunkBatchApi handles those
+        file_id, _, idx = item.custom_id.rpartition("_")
+        if file_id not in wanted:
+            continue
+        if item.result.type == "succeeded":
+            add_usage(usage[file_id], usage_of(item.result.message, "batch"))
+            try:
+                outcomes[file_id][int(idx)] = extract_record(item.result.message, item.custom_id)
+            except Exception as e:
+                outcomes[file_id][int(idx)] = str(e)
+        else:
+            outcomes[file_id][int(idx)] = _error_text(item.result)
+
+
+def _apply_outcomes(file_ids, jobs, outcomes, usage, batch_ids, on_event) -> tuple[int, int]:
     folders = build_context().folders
     name, archive_dir, out_dir = start_batch("batch_api")
     set_message_batch_ids(name, batch_ids)
@@ -324,7 +359,13 @@ def check_batches(verbose=False, on_event=_no_events) -> dict:
     in check_scan_batches(), plus the chunking ones prefixed chunk_
     (chunk_batches, chunk_files_waiting, chunk_applied, ...)."""
     from services.Claude.chunkBatchApi import check_chunk_batches
-    progress = check_scan_batches(verbose, on_event)
+    try:
+        progress = check_scan_batches(verbose, on_event)
+    except Exception as e:
+        # don't let a scan batch problem stop the chunk batches from being checked
+        traceback.print_exc()
+        print(f"[scan batch check failed: {e}]")
+        progress = {"batches": 0, "requests_done": 0, "requests_total": 0, "files_waiting": 0, "applied": None}
     try:
         chunk = check_chunk_batches(verbose, on_event)
     except Exception as e:
@@ -347,7 +388,17 @@ def check_scan_batches(verbose=False, on_event=_no_events) -> dict:
     client = get_client()
     ended, counts = set(), {}
     for batch_id in jobs["batches"]:
-        batch = client.messages.batches.retrieve(batch_id)
+        try:
+            batch = client.messages.batches.retrieve(batch_id)
+        except anthropic.NotFoundError:
+            # the API doesn't have it anymore: count it as ended, so its files fail
+            # (when its results can't be read) instead of waiting forever
+            print(f"Batch {batch_id} is gone from the Batch API")
+            ended.add(batch_id)
+            continue
+        except Exception as e:
+            print(f"Could not check batch {batch_id} (tried again next check): {e}")
+            continue
         c = batch.request_counts
         finished = c.succeeded + c.errored + c.canceled + c.expired
         counts[batch_id] = (finished, finished + c.processing)
@@ -357,13 +408,40 @@ def check_scan_batches(verbose=False, on_event=_no_events) -> dict:
             print(f"Batch {batch_id}: {batch.processing_status} "
                   f"({c.processing} processing, {c.succeeded} succeeded, {c.errored} errored)")
 
+    # a file waiting on a batch that isn't recorded (a chunk never uploaded) can never
+    # be ready; it would sit 'in progress' forever, so fail it now (it is retried later)
+    for fid, info in list(jobs["files"].items()):
+        lost = [b for b in info["chunk_batches"] if b not in jobs["batches"]]
+        if lost:
+            jobs["files"].pop(fid)
+            print(f"{info['relpath']}: part of it never reached the Batch API; marked failed")
+            mark_failed(fid, "part of the file never reached the Batch API; send it again")
+            on_event("file", fid, "failed", "part of the file never reached the Batch API")
+
     ready = [fid for fid, info in jobs["files"].items() if set(info["chunk_batches"]) <= ended]
     if ready:
         print(f"\n{len(ready)} files have Batch API results; applying them...")
-        done, failed = apply_results(ready, jobs, on_event)
+        try:
+            done, failed, unread = apply_results(ready, jobs, on_event)
+        except Exception as e:
+            # something around the files failed (config, the batch folder, ...): retry them
+            # next check, but only MAX_APPLY_ATTEMPTS times, so this can't loop forever
+            traceback.print_exc()
+            done, failed, unread = 0, 0, {fid: str(e) for fid in ready}
         for fid in ready:
+            info = jobs["files"][fid]
+            if fid in unread:
+                info["attempts"] = info.get("attempts", 0) + 1
+                if info["attempts"] < MAX_APPLY_ATTEMPTS:
+                    continue                    # kept, tried again next check
+                row = get_file(fid)
+                if row is not None and row["status"] == IN_PROGRESS:
+                    failed += 1
+                    mark_failed(fid, f"Batch results could not be applied: {unread[fid]}")
+                    on_event("file", fid, "failed", unread[fid])
             jobs["files"].pop(fid)
-        print(f"Batch API results: {done} processed, {failed} failed")
+        print(f"Batch API results: {done} processed, {failed} failed"
+              + (f", {len(unread)} to retry" if unread else ""))
         progress["applied"] = (done, failed)
 
     # Forget ended batches that no waiting file still needs.

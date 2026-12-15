@@ -10,7 +10,7 @@ from system.db.dbfunctions.database import (UNSCANNED, SCANNED, FAILED, DUPLICAT
 from system.db.dbfunctions.folders import (sharepoint_top_level_names, folder_id_for, add_folder,
                                            update_folder_flags)
 from system.db.dbfunctions.helpers import (now, rel, sha256_of, is_top_level, free_name, is_pdf,
-                                           is_system_file, is_accepted_file, join_departments)
+                                           is_system_file, is_tracked_type, join_departments)
 
 import os
 
@@ -45,7 +45,10 @@ def _same_document(conn, path: Path):
     """For a file at a path the database doesn't know: ("moved", row) when it
     is a known document whose old path is gone (matched by the uuid inside the
     PDF, then by sha256), ("copy", row) when the original is still there,
-    (None, None) when it is new. Also returns the sha256 and embedded uuid."""
+    (None, None) when it is new. Also returns the sha256 and embedded uuid.
+    A file whose content matches another row's original_footprint (that file
+    as it was before processing rebuilt it) is a copy too, never "moved": the
+    processed file is a different version, so it isn't followed to this path."""
     pdf_id = read_pdf_id(path) if path.suffix.lower() == ".pdf" else None
     digest = sha256_of(path)
     candidates = []
@@ -53,13 +56,19 @@ def _same_document(conn, path: Path):
         candidates += conn.execute("SELECT * FROM files WHERE uuid = ?", (pdf_id,)).fetchall()
     candidates += conn.execute("SELECT * FROM files WHERE sha256 = ?", (digest,)).fetchall()
     # an untracked row whose file is gone (a stale row) is not a document to match against
-    candidates = [r for r in candidates
-                  if not ("tracked" in r.keys() and r["tracked"] == 0 and not file_path(r).is_file())]
+    def live(rows):
+        return [r for r in rows
+                if not ("tracked" in r.keys() and r["tracked"] == 0 and not file_path(r).is_file())]
+    candidates = live(candidates)
     for row in candidates:
         if not file_path(row).is_file():
             return "moved", row, digest, pdf_id
     if candidates:
         return "copy", candidates[0], digest, pdf_id
+    older = live(conn.execute("SELECT * FROM files WHERE original_footprint = ? AND COALESCE(sha256, '') != ?",
+                              (digest, digest)).fetchall())
+    if older:
+        return "copy", older[0], digest, pdf_id
     return None, None, digest, pdf_id
 
 
@@ -136,6 +145,7 @@ def add_new_items() -> list[str]:
             if not root.is_dir():
                 print(f"Root folder not found, skipped: {root}")
                 continue
+            tracked_types = r_info.get("file_types")      # None = every accepted type
             for p in sorted(root.rglob("*")):
                 relpath = rel(p, root)
                 if p.is_dir():
@@ -143,8 +153,9 @@ def add_new_items() -> list[str]:
                         add_folder(conn, relpath, root_name, root_id)
                         known_folders.add((root_name, relpath))
                     continue
+                # only the file types this root tracks (root_folders.file_types_tracked)
                 if (not p.is_file() or (root_name, relpath) in known_files or p.name.endswith(".tmp")
-                        or is_system_file(p.name) or not is_accepted_file(p.name)):
+                        or is_system_file(p.name) or not is_tracked_type(p.name, tracked_types)):
                     continue
                 checked += 1
                 if checked == 1:
@@ -177,11 +188,13 @@ def add_new_items() -> list[str]:
                 else:
                     status, error = UNSCANNED, ""
                 conn.execute(
-                    "INSERT INTO files (uuid, relpath, original_name, current_name, folder_id, status, sha256, error,"
-                    " added_at, ocr_status, ocr_service, system_version, root_folder, root_folder_id, page_count,"
-                    " tracked, can_reprocess, reprocessed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0)",
+                    # sha256 changes when processing rebuilds the file; original_footprint never does
+                    "INSERT INTO files (uuid, relpath, original_name, current_name, folder_id, status, sha256,"
+                    " original_footprint, error, added_at, ocr_status, ocr_service, system_version, root_folder,"
+                    " root_folder_id, page_count, tracked, can_reprocess, reprocessed)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0)",
                     (pdf_id if pdf_id and not taken else str(uuid.uuid4()), relpath, original_name, p.name,
-                     folder_id_for(conn, relpath, root_name), status, digest, error, now(),
+                     folder_id_for(conn, relpath, root_name), status, digest, digest, error, now(),
                      ocr_status, OCR_BY_SCANNER if ocr_status == OCR_SCANNED else None, SYSTEM_VERSION,
                      root_name, root_id, page_count))
                 known_files.add((root_name, relpath))

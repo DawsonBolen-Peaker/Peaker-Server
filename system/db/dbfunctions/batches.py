@@ -93,7 +93,10 @@ def mark_processed(file_id: str, result: dict, batch_name: str, usage=None) -> N
         _add_to_batch(conn, batch_name, usage, files_done=1, pages=page_count, image_pages=sent["images"])
         cur = conn.execute(
             "UPDATE files SET relpath = ?, current_name = ?, folder_id = ?, status = ?, batch_id = ?,"
-            " api_batch_id = '', error = ?, sha256 = ?, pages_removed = ?, scanned_at = ?,"
+            # sha256 is the rebuilt file now; original_footprint keeps the hash it was found with
+            # (set first: SQLite reads the old sha256 on the right-hand side)
+            " api_batch_id = '', error = ?, original_footprint = COALESCE(original_footprint, sha256),"
+            " sha256 = ?, pages_removed = ?, scanned_at = ?,"
             " uploaded_to_sharepoint = 0, sharepoint_id = NULL, doc_type = ?, departments = ?,"
             " sharepoint_tagged = 0, ocr_stamp = '',"
             # the rebuilt PDF always has a text layer; keep 'scanner' if the scanner made it

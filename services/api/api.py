@@ -10,6 +10,7 @@ from services.api.search import search
 from services.api.claude_search_w_tool import ask_claude, MODEL as DEFAULT_MODEL
 from services.api.claude_search import make_chat_title
 from services.api.fileroutes import get_file_data_from_chunk_id, get_file_data, get_root_folders, get_file_data_sp, get_duplicate_pair, set_untracked, UntrackError, check_batch_ids, duplicate_fix, add_root_folder
+from services.api.fileroutes import set_tracked, untrack_duplicate_group, file_type_groups, RootFolderError
 from system.paths import file_path
 from services.Claude.batchApi import submit_to_batch
 from services.api.fileroutes import get_file_data_display
@@ -159,11 +160,13 @@ def get_files(status: str | None = Query(None, description=f"one of: {', '.join(
               search: str | None = Query(None, description="part of the file name"),
               limit: int | None = Query(None, ge=1, description="leave out for every file"),
               offset: int = Query(0, ge=0),
-              root: str | None = Query(None, description="root folder name, e.g. Locomotive_Scans")):
+              root: str | None = Query(None, description="root folder name, e.g. Locomotive_Scans"),
+              include_untracked: bool = Query(False, description="untracked files too (their tracked is 0)")):
     """Files on the network folder with their processing and SharePoint status."""
     if status is not None and status not in STATUSES:
         raise HTTPException(400, f"Unknown status {status!r}; use one of {list(STATUSES)}")
-    rows = list_file_listings(status, folder, on_sharepoint, search, limit, offset, root_folder=root)
+    rows = list_file_listings(status, folder, on_sharepoint, search, limit, offset, root_folder=root,
+                              include_untracked=include_untracked)
     # files whose batch submit is still running show as in progress already (docs.db only
     # says so once their batch is uploaded), so a refresh doesn't offer them again
     with _SUBMITTING_LOCK:
@@ -224,6 +227,25 @@ def untrack_file(file_id):
 
 
 
+@app.post("/manager/files/{file_id}/track")
+def track_file(file_id):
+    """Track an untracked file again (the scan manager's Untracked tab)."""
+    try:
+        return set_tracked(file_id)
+    except UntrackError as e:
+        raise HTTPException(e.status, e.message)
+
+
+@app.post("/manager/duplicates/{file_id}/untrack_all")
+def untrack_all_duplicates(file_id):
+    """Untrack this file and every tracked file with the same content. Refused (409)
+    when any of them is on SharePoint or processing."""
+    try:
+        return untrack_duplicate_group(file_id)
+    except UntrackError as e:
+        raise HTTPException(e.status, e.message)
+
+
 class SubmitToBatchRequest(BaseModel):
     ids: list[str]
 
@@ -266,6 +288,12 @@ def fixDuplicate(file_id):
     duplicate_fix(file_id)
 
 
+@app.get("/manager/file_types")
+def get_file_types():
+    """The file type groups a root can track: [{key, label, extensions}]."""
+    return file_type_groups()
+
+
 @app.get("/manager/roots")
 def fetch_root_folders():
     roots = get_root_folders()
@@ -293,6 +321,8 @@ def browse(path: str = ""):
 class add_root_body(BaseModel):
     path: str
     strictness: int
+    # group keys from /manager/file_types (or extensions); None / ["all"] = every type
+    file_types: list[str] | None = None
 
 
 def _ingest_when_free():
@@ -305,11 +335,15 @@ def add_root(body: add_root_body, bg: BackgroundTasks):
     p = PureWindowsPath(body.path)
     name = p.name
     relpath = str(PureWindowsPath("PSIMain") / p)   # PSIMain\Projects\2025
-    add_root_folder(
-    relpath=relpath,
-    strictness=body.strictness,
-    root_name=name,
-    )
+    try:
+        add_root_folder(
+        relpath=relpath,
+        strictness=body.strictness,
+        root_name=name,
+        file_types=body.file_types,
+        )
+    except RootFolderError as e:
+        raise HTTPException(409, str(e))
 
     bg.add_task(_ingest_when_free)
     return {"ok": True, "queued": True}

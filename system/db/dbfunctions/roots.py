@@ -40,13 +40,18 @@ def full_root_path(relpath: str) -> Path:
 
 def _read() -> list[dict]:
     from system.db.dbfunctions.database import connect
+    from system.db.dbfunctions.helpers import parse_tracked_types
     with connect() as conn:
-        rows = conn.execute("SELECT id, relpath, strictness, root_name FROM root_folders ORDER BY id").fetchall()
+        # SELECT *: file_types_tracked may not be there in an older docs.db
+        rows = conn.execute("SELECT * FROM root_folders ORDER BY id").fetchall()
     out = []
     for r in rows:
         name = r["root_name"] or PureWindowsPath(str(r["relpath"]).replace("/", "\\")).name
+        tracked = r["file_types_tracked"] if "file_types_tracked" in r.keys() else None
         out.append({"id": r["id"], "relpath": r["relpath"], "root_name": name,
                     "strictness": NO_CHANGES if r["strictness"] is None else int(r["strictness"]),
+                    # extensions ingest picks up here (".pdf", ...); None = every accepted type
+                    "file_types": parse_tracked_types(tracked),
                     "path": full_root_path(r["relpath"])})
     return out
 
@@ -59,7 +64,7 @@ def refresh_roots() -> list[dict]:
 
 
 def load_roots() -> list[dict]:
-    """[{"id", "relpath", "root_name", "strictness", "path"}, ...] from root_folders."""
+    """[{"id", "relpath", "root_name", "strictness", "file_types", "path"}, ...] from root_folders."""
     global _roots
     with _lock:
         if _roots is None:

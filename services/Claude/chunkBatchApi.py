@@ -324,10 +324,20 @@ def check_chunk_batches(verbose=False, on_event=_no_events) -> dict:
             print("No chunk batches waiting.")
         return progress
     from services.Claude.claudeAgent import get_client
+    import anthropic, traceback
+    from services.Claude.batchApi import MAX_APPLY_ATTEMPTS
     client = get_client()
     ended, counts = set(), {}
     for batch_id in jobs["batches"]:
-        batch = client.messages.batches.retrieve(batch_id)
+        try:
+            batch = client.messages.batches.retrieve(batch_id)
+        except anthropic.NotFoundError:
+            print(f"Chunk batch {batch_id} is gone from the Batch API")
+            ended.add(batch_id)                 # its files fail below instead of waiting forever
+            continue
+        except Exception as e:
+            print(f"Could not check chunk batch {batch_id} (tried again next check): {e}")
+            continue
         c = batch.request_counts
         finished = c.succeeded + c.errored + c.canceled + c.expired
         counts[batch_id] = (finished, finished + c.processing)
@@ -337,13 +347,35 @@ def check_chunk_batches(verbose=False, on_event=_no_events) -> dict:
             print(f"Chunk batch {batch_id}: {batch.processing_status} "
                   f"({c.processing} processing, {c.succeeded} succeeded, {c.errored} errored)")
 
+    # a file waiting on a batch that isn't recorded can never be ready (it would stay queued forever)
+    for fid, info in list(jobs["files"].items()):
+        if any(b not in jobs["batches"] for b in info["part_batches"]):
+            jobs["files"].pop(fid)
+            chunk_failed(fid, "part of the file never reached the Batch API; chunk it again")
+
     ready = [fid for fid, info in jobs["files"].items() if set(info["part_batches"]) <= ended]
     if ready:
         print(f"\n{len(ready)} files have chunking results; saving their chunks...")
-        done, failed = apply_chunk_results(ready, jobs, on_event)
+        try:
+            done, failed = apply_chunk_results(ready, jobs, on_event)
+            retry = set()
+        except Exception as e:
+            # results couldn't be read (network, a batch the API no longer has): try again
+            # next check, at most MAX_APPLY_ATTEMPTS times, then fail them, so this can't loop forever
+            traceback.print_exc()
+            done, failed, retry = 0, 0, set()
+            for fid in ready:
+                info = jobs["files"][fid]
+                info["attempts"] = info.get("attempts", 0) + 1
+                if info["attempts"] < MAX_APPLY_ATTEMPTS:
+                    retry.add(fid)
+                else:
+                    failed += 1
+                    chunk_failed(fid, f"chunk results could not be read: {e}")
         for fid in ready:
-            jobs["files"].pop(fid)
-        print(f"Chunking results: {done} chunked, {failed} failed")
+            if fid not in retry:
+                jobs["files"].pop(fid)
+        print(f"Chunking results: {done} chunked, {failed} failed" + (f", {len(retry)} to retry" if retry else ""))
         progress["applied"] = (done, failed)
 
     still_needed = {b for info in jobs["files"].values() for b in info["part_batches"]}
