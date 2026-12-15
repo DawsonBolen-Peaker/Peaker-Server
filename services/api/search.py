@@ -85,6 +85,12 @@ def search_full(text: str, limit: int = 20, chunk_type: str | None = None, any_w
         return []
     
     where, params = ["chunks_fts MATCH ?"], [query]
+    if chunk_type:
+        where.append("c.chunk_type = ?")
+        params.append(chunk_type)
+    if document_id:
+        where.append("f.uuid = ?")
+        params.append(document_id)
 
     sql = f"""
         SELECT f.uuid AS file_id, f.root_folder, f.relpath, f.current_name AS file, f.doc_type, f.sharepoint_id,
@@ -102,17 +108,17 @@ def search_full(text: str, limit: int = 20, chunk_type: str | None = None, any_w
         conn.row_factory = sqlite3.Row
         rows = [dict(r) for r in conn.execute(sql, params + [limit])]
     if not rows and not any_word and len(query.split()) > 1:
-        return search(text, limit, chunk_type, any_word=True, document_id=document_id)
+        return search_full(text, limit, chunk_type, any_word=True, document_id=document_id)
     for r in rows:
         r["keywords"] = json.loads(r["keywords"] or "[]")
 
     # scores = list(map(lambda c: c["score"], rows))
     #remember it is reverse. Like golf the lowest score actually wins
-    if rows:
-        good_hits = list(filter(lambda h: h["score"] / rows[0]["score"] > 0.6))
-        return good_hits
-    
-    return None
+    if not rows:
+        return []
+    best = rows[0]["score"] or -1e-9  # avoid dividing by zero
+    good_hits = list(filter(lambda h: h["score"] / best > 0.6, rows))
+    return good_hits
 
 
   
