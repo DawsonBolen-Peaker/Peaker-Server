@@ -5,11 +5,11 @@ from typing import Optional
 import anthropic
 from anthropic import beta_tool
 
-from services.api.search import search
+from services.api.search import search_full
 # keep find_json and first_text from your old file
 
 MODEL = "claude-sonnet-5-5"
-MAX_TOOL_ROUNDS = 6      
+MAX_TOOL_ROUNDS = 10     
 HISTORY_TURNS = 10       
 SOURCE_CHARS = 1500      
 
@@ -94,7 +94,7 @@ def make_tools(seen: dict):
             query: What to look for. Rephrase it if a previous try found nothing useful.
             document_id: Optional. The file_id of a passage, to search only inside that document.
         """
-        results = search(query, document_id=document_id)[:10]
+        results = search_full(query, document_id=document_id)[:10]
         for r in results:
             seen[r["chunk_uuid"]] = r
         if not results:

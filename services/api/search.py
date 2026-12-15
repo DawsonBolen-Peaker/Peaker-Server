@@ -72,6 +72,63 @@ def lookup_by_title(title: str):
     with closing(sqlite3.connect(_db_path())) as conn:
         conn.execute()
 
+# def min_max_normalization(h, l):
+#     high = abs(l)
+#     low = abs(h)
+
+#     return 
+
+#for the ai, this doesn't just return a small snippet to display it will send a larger chunk to the ai for processing
+def search_full(text: str, limit: int = 20, chunk_type: str | None = None, any_word: bool = False, document_id: str | None = None):
+    query = fts_query(text, any_word)
+    if not query:
+        return []
+    
+    where, params = ["chunks_fts MATCH ?"], [query]
+
+    sql = f"""
+        SELECT f.uuid AS file_id, f.root_folder, f.relpath, f.current_name AS file, f.doc_type, f.sharepoint_id,
+               c.chunk_uuid, c.chunk_index, c.page_start, c.page_end, c.section_title, c.summary,
+               c.keywords, c.chunk_type, c.text,
+               snippet(chunks_fts, 0, '<c0>', '</c0>', ' ... ', 24) AS snippet,
+               bm25(chunks_fts, {', '.join(map(str, WEIGHTS))}) AS score
+        FROM chunks_fts
+        JOIN chunks c ON c.id = chunks_fts.rowid
+        JOIN files f ON f.file_id = c.file_id
+        WHERE {' AND '.join(where)}
+        ORDER BY score LIMIT ?"""
+    
+    with closing(sqlite3.connect(_db_path())) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = [dict(r) for r in conn.execute(sql, params + [limit])]
+    if not rows and not any_word and len(query.split()) > 1:
+        return search(text, limit, chunk_type, any_word=True, document_id=document_id)
+    for r in rows:
+        r["keywords"] = json.loads(r["keywords"] or "[]")
+
+    # scores = list(map(lambda c: c["score"], rows))
+    #remember it is reverse. Like golf the lowest score actually wins
+    if rows:
+        good_hits = list(filter(lambda h: h["score"] / rows[0]["score"] > 0.6))
+        return good_hits
+    
+    return None
+
+
+  
+
+
+def claude_search_custom(q: str):
+    bad_words = ["DELETE, UPDATE, ALTER"]
+    for w in bad_words:
+        if w in q:
+            return "bad request"
+
+    #actually idk how the hell to do this, because How could i really dynamically pass in a variable here? I suppose it won't likely be querying by id, but idk, I should likely have input for file_id folder_id etc...
+
+    
+
+
 
 if __name__ == "__main__":
     import argparse

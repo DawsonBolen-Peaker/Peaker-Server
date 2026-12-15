@@ -20,7 +20,7 @@ def zip_batch(name, archive_dir):
         files = [n for n in z.namelist() if not n.endswith("/")]
         if z.testzip() is not None or len(files) != expected:
             raise RuntimeError(f"Zip check failed for {zip_path}")
-    shutil.rmtree(archive_dir)          # only after the zip is verified
+    shutil.rmtree(archive_dir)         
     return zip_path
 
 
