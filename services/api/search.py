@@ -34,7 +34,7 @@ def fts_query(text: str, any_word: bool = False) -> str:
     return (" OR " if any_word else " ").join(f'"{w}"*' for w in words)
 
 def search(text: str, limit: int = 20, chunk_type: str | None = None, any_word: bool = False,
-           document_id: str | None = None) -> list[dict]:
+           document_id: str | None = None, folder_id: str | None = None) -> list[dict]:
     """Best chunks for text. Falls back to matching any word when every word finds nothing.
     document_id: only chunks from that file (the file_id in each result, files.uuid)."""
     query = fts_query(text, any_word)
@@ -47,6 +47,10 @@ def search(text: str, limit: int = 20, chunk_type: str | None = None, any_word: 
     if document_id:
         where.append("f.uuid = ?")
         params.append(document_id)
+    if folder_id:
+        where.append("f.folder_id = ?")
+        params.append(folder_id)
+
     sql = f"""
         SELECT f.uuid AS file_id, f.root_folder, f.relpath, f.current_name AS file, f.doc_type, f.sharepoint_id,
                c.chunk_uuid, c.chunk_index, c.page_start, c.page_end, c.section_title, c.summary,
@@ -62,7 +66,7 @@ def search(text: str, limit: int = 20, chunk_type: str | None = None, any_word: 
         conn.row_factory = sqlite3.Row
         rows = [dict(r) for r in conn.execute(sql, params + [limit])]
     if not rows and not any_word and len(query.split()) > 1:
-        return search(text, limit, chunk_type, any_word=True, document_id=document_id)
+        return search(text, limit, chunk_type, any_word=True, document_id=document_id, folder_id=folder_id)
     for r in rows:
         r["keywords"] = json.loads(r["keywords"] or "[]")
     return rows
@@ -72,13 +76,7 @@ def lookup_by_title(title: str):
     with closing(sqlite3.connect(_db_path())) as conn:
         conn.execute()
 
-# def min_max_normalization(h, l):
-#     high = abs(l)
-#     low = abs(h)
-
-#     return 
-
-#for the ai, this doesn't just return a small snippet to display it will send a larger chunk to the ai for processing
+#this is the search for the ai, instead of returning a small snippet, it returns the full chunks, allowing for better responses
 def search_full(text: str, limit: int = 20, chunk_type: str | None = None, any_word: bool = False, document_id: str | None = None):
     query = fts_query(text, any_word)
     if not query:

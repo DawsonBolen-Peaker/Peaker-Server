@@ -80,8 +80,7 @@ def get_file_data_display(file_id: str):
 
 
 
-#this will basically be my new initial load call. Then I will need a new folder call
-# we get their department. Since my department info is not perfect may need some if's here in order to make it work with whatever role data is in the ms graph for each user
+
 def seperate_departments(d):
     departments = []
     parts = d.split(";")
@@ -89,7 +88,6 @@ def seperate_departments(d):
         departments.append(p.strip())
     return departments
 
-#then somehow get recent files. then in the query we will have to append anything that we need from sharepoint. Definitely the url to the item in sharepoint. The thumbnail, and probably download url, even though i don't use it as much i think i still do for file downloads plus that lets us track number of downloads easier
 
 def new_initial_load():
     #Actually I take a lot of this back, let's just load around 200 at a time like before but 

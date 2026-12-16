@@ -15,6 +15,7 @@ from system.paths import file_path
 from services.Claude.batchApi import submit_to_batch
 from services.api.fileroutes import get_file_data_display
 from system.db.dbfunctions.database import WORK_LOCK
+from typing import Optional
 
 from system.db.dbfunctions.files import add_new_items
 
@@ -69,11 +70,13 @@ netowrk_base_dir = Path(fr"\\{net_ip}\PSIMain")
 class SearchRequest(BaseModel):
     q: str
     limit: int = 20
+    folder_id: Optional[str] = None
+
 
 @app.post("/search")
 def search_files(body: SearchRequest):
     """Search files by name."""
-    return search(body.q, limit=body.limit)
+    return search(body.q, limit=body.limit, folder_id=body.folder_id)
 
 class ChatMessage(BaseModel):
     role: str                      
