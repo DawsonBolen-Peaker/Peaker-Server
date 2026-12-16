@@ -33,10 +33,26 @@ def fts_query(text: str, any_word: bool = False) -> str:
     words = re.findall(r'[^\s"]+', text or "")
     return (" OR " if any_word else " ").join(f'"{w}"*' for w in words)
 
+# files.folder_id is docs.db's own number, but the client only knows a folder's SharePoint id,
+# so either one finds the folder here. Then its subfolders, at any depth.
+IN_FOLDER = """f.folder_id IN (
+            WITH RECURSIVE tree(id) AS (
+                SELECT folder_id FROM folders WHERE sharepoint_id = ? OR folder_id = ?
+                UNION
+                SELECT d.folder_id FROM folders d JOIN tree ON d.parent_id = tree.id
+            )
+            SELECT id FROM tree)"""
+
+def is_library_folder(folder_id) -> bool:
+    """The SharePoint folder every root is uploaded into. It has no folders row, and everything is in it."""
+    return str(folder_id) == os.environ.get("SHAREPOINT_PARENT_ID", "").strip()
+
 def search(text: str, limit: int = 20, chunk_type: str | None = None, any_word: bool = False,
-           document_id: str | None = None, folder_id: str | None = None) -> list[dict]:
+           document_id: str | None = None, folder_id: str | int | None = None) -> list[dict]:
     """Best chunks for text. Falls back to matching any word when every word finds nothing.
-    document_id: only chunks from that file (the file_id in each result, files.uuid)."""
+    document_id: only chunks from that file (the file_id in each result, files.uuid).
+    folder_id: only files in that folder or its subfolders (SharePoint id or folders.folder_id).
+    A folder that isn't in docs.db finds nothing."""
     query = fts_query(text, any_word)
     if not query:
         return []
@@ -47,9 +63,9 @@ def search(text: str, limit: int = 20, chunk_type: str | None = None, any_word: 
     if document_id:
         where.append("f.uuid = ?")
         params.append(document_id)
-    if folder_id:
-        where.append("f.folder_id = ?")
-        params.append(folder_id)
+    if folder_id and not is_library_folder(folder_id):
+        where.append(IN_FOLDER)
+        params += [str(folder_id), folder_id]
 
     sql = f"""
         SELECT f.uuid AS file_id, f.root_folder, f.relpath, f.current_name AS file, f.doc_type, f.sharepoint_id,

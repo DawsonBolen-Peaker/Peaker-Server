@@ -70,12 +70,13 @@ netowrk_base_dir = Path(fr"\\{net_ip}\PSIMain")
 class SearchRequest(BaseModel):
     q: str
     limit: int = 20
-    folder_id: Optional[str] = None
+    # the folder's SharePoint id (what the client has) or its docs.db folder_id. Left out = every folder
+    folder_id: Optional[str | int] = None
 
 
 @app.post("/search")
 def search_files(body: SearchRequest):
-    """Search files by name."""
+    """Search inside the documents (their chunks), in one folder and its subfolders when folder_id is given."""
     return search(body.q, limit=body.limit, folder_id=body.folder_id)
 
 class ChatMessage(BaseModel):
