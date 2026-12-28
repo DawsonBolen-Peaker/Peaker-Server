@@ -157,6 +157,14 @@ def get_file_for_preview(file_id: str):
 
 # Scan Manager Routes
 
+def _with_temp_drive(row: dict) -> dict:
+    """A file with a temp copy (temp_sharepoint_id, see dbfunctions/temps.py) also gets the
+    temp library's drive id, so the client's Office viewer can open it before the real copy is up."""
+    if row.get("temp_sharepoint_id"):
+        row["temp_drive_id"] = os.environ.get("SHAREPOINT_TEMP_DRIVE_ID", "").strip() or None
+    return row
+
+
 @app.get("/manager/files")
 def get_files(status: str | None = Query(None, description=f"one of: {', '.join(STATUSES)}"),
               folder: str | None = Query(None, description="folder relpath, \"\" for the root"),
@@ -179,7 +187,7 @@ def get_files(status: str | None = Query(None, description=f"one of: {', '.join(
         for r in rows:
             if r["id"] in submitting:
                 r["status"] = IN_PROGRESS
-    return rows
+    return [_with_temp_drive(r) for r in rows]
 
 
 @app.get("/manager/files/{file_id}")
@@ -188,7 +196,7 @@ def get_file(file_id: str):
     row = file_listing(file_id)
     if row is None:
         raise HTTPException(404, f"No file with id {file_id}")
-    return row
+    return _with_temp_drive(row)
 
 
 @app.get("/manager/files/{file_id}/duplicates")

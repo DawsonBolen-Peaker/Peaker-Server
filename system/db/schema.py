@@ -150,6 +150,24 @@ CREATE TABLE IF NOT EXISTS pages (
     text       TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (file_id, page)
 );
+
+-- Temporary SharePoint copies of files that aren't processed yet and aren't PDFs,
+-- so the client can show them in the Office viewer before the real copy is up
+-- (system/db/dbfunctions/temps.py, sharepoint_manager.process_temps).
+--   status       'not uploaded', 'uploaded', 'failed' or 'deleted' (taken off the temp library)
+--   temp_needed  1 while the file still needs its temp
+--   temp_name    its name in the temp library (made unique there by safe_name)
+CREATE TABLE IF NOT EXISTS temps (
+    temp_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_id       INTEGER NOT NULL UNIQUE REFERENCES files (file_id) ON DELETE CASCADE,
+    file_uuid     TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'not uploaded',
+    temp_needed   INTEGER NOT NULL DEFAULT 1,
+    sharepoint_id TEXT,
+    temp_name     TEXT,
+    error         TEXT NOT NULL DEFAULT '',
+    updated_at    TEXT
+);
 """
 
 # Columns added after the first docs.db was made. CREATE TABLE IF NOT EXISTS
@@ -203,6 +221,13 @@ ADDED_COLUMNS = {
         "can_reprocess": "INTEGER NOT NULL DEFAULT 0",  # old file allowed a full redo
         "reprocessed": "INTEGER NOT NULL DEFAULT 0",
         "original_footprint": "TEXT",                   # sha256 when first found, never changed (see the docstring)
+    },
+    "temps": {                                          # for a temps table made by hand before it was in SCHEMA
+        "temp_needed": "INTEGER NOT NULL DEFAULT 1",
+        "sharepoint_id": "TEXT",
+        "temp_name": "TEXT",
+        "error": "TEXT NOT NULL DEFAULT ''",
+        "updated_at": "TEXT",
     },
     "root_folders": {
         "file_types_tracked": "TEXT",                   # JSON array of extensions, ["all"] / NULL = all

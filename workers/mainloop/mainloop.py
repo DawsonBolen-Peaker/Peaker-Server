@@ -25,7 +25,7 @@
 
 from services.Claude.batchApi import check_batches
 from system.db.dbfunctions.files import add_new_items
-from system.db.dbfunctions.temps import add_temps
+from system.db.dbfunctions.temps import process_temps
 import time
 from services.Azure.add_ocr import process_files
 from services.SharePoint.sharepoint_manager import sync_to_sharepoint
@@ -85,7 +85,8 @@ def main_loop():
     while not _stop.is_set():
         if WORK_LOCK.acquire(blocking=False):
             try:
-                for step in (check_batches, sync_to_sharepoint, add_new_items, add_temps):
+                # process_temps takes WORK_LOCK itself too (an RLock, so holding it here is fine)
+                for step in (check_batches, sync_to_sharepoint, add_new_items, process_temps):
                     try:
                         step()
                     except Exception:

@@ -430,12 +430,12 @@ def mark_failed(file_id: str, error: str) -> None:
 
 
 
-def get_file_path_by_id(id):
+def get_file_path_by_id(file_id):
+    """Where a file (by its integer file_id) is on disk, or None when there's no such row."""
     with connect() as conn:
         row = conn.execute("SELECT relpath, root_folder, root_folder_id FROM files WHERE file_id = ?",
-                           (id)).fetchone()
-
-        return file_path(row) if row else None
+                           (file_id,)).fetchone()
+    return file_path(row) if row else None
       
 
      

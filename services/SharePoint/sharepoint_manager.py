@@ -14,13 +14,13 @@ from system.db.dbfunctions.files import (mark_file_sharepoint, files_to_tag, set
                                          mark_sharepoint_failed, sharepoint_upload_name)
 from system.db.dbfunctions.queries.queries import folders_not_on_sharepoint, files_not_on_sharepoint
 from system.paths import OUTPUT_DIR, file_path
-from system.db.dbfunctions.temps import get_temps_for_upload, get_temp_name_and_path, update_temp_status
+from system.db.dbfunctions.temps import (get_temps_for_upload, get_temp_name_and_path, mark_temp_uploaded,
+                                         mark_temp_failed, get_temps_to_delete, update_temp_processed)
 
-from services.SharePoint import SharePointApi as sp 
-      
-from azure.identity.aio import ClientSecretCredential
-from msgraph import GraphServiceClient
-temp_drive_id = os.environ["SHAREPOINT_TEMP_DRIVE_ID"]
+# SharePointApi, azure.identity and msgraph are imported inside _sync / sync_temps, not up
+# here: SharePointApi reads the SHAREPOINT_* settings when it's imported, so importing it at
+# the top stopped the whole server from starting on a machine without them in .env (and made
+# is_configured() pointless).
 
 DEPARTMENT_COLUMN = "Department"
 DOC_TYPE_COLUMN = "DocumentType"
@@ -128,19 +128,80 @@ async def _upload_folders(sp, client, on_event) -> tuple[int, int]:
             print(f"  SharePoint: FAILED folder {row['relpath']} - {e}")
     return done, failed
 
-# async def upload_temp(client, f: Path, name: str | None = None):
-async def upload_temps(client):
-    temps = get_temps_for_upload()
+# ---------- temps: SharePoint copies of unprocessed non-PDFs (system/db/dbfunctions/temps.py) ----------
 
-    for t in temps:
+async def upload_temps(sp, client) -> tuple[int, int]:
+    done = failed = 0
+    for t in get_temps_for_upload():
         try:
             tnp = get_temp_name_and_path(t)
-            s = sp.upload_temp(client, Path(tnp["path"]), tnp["name"])
-            update_temp_status(t["temp_id"], "uploaded")
-            #we need to update the sharepoint id 
-
+            if tnp["path"] is None:
+                raise FileNotFoundError(f"no files row for file_id {t['file_id']}")
+            path = Path(tnp["path"])
+            if not path.is_file():
+                raise FileNotFoundError(f"missing on disk: {path}")
+            spid = await sp.upload_temp(client, path, tnp["name"])
+            mark_temp_uploaded(t["temp_id"], spid, tnp["name"])
+            done += 1
         except Exception as e:
-            update_temp_status(t["temp_id"], "failed")
+            failed += 1
+            mark_temp_failed(t["temp_id"], e)
+            print(f"  SharePoint temps: FAILED file_id {t['file_id']} - {e}")
+    return done, failed
+
+
+async def delete_done_temps(sp, client) -> tuple[int, int]:
+    """Take temps off the temp library once their file's real copy is on SharePoint
+    (or the file was untracked)."""
+    done = failed = 0
+    for t in get_temps_to_delete():
+        try:
+            if t["sharepoint_id"]:
+                try:
+                    await sp.delete_temp(client, t["sharepoint_id"])
+                except Exception as e:
+                    # already gone from the library (deleted by hand): nothing left to delete
+                    if getattr(e, "response_status_code", None) != 404:
+                        raise
+            update_temp_processed(t["temp_id"])
+            done += 1
+        except Exception as e:
+            failed += 1
+            print(f"  SharePoint temps: could not delete temp of file_id {t['file_id']} - {e}")
+    return done, failed
+
+
+async def _sync_temps() -> dict:
+    from services.SharePoint import SharePointApi as sp
+    from azure.identity.aio import ClientSecretCredential
+    from msgraph import GraphServiceClient
+
+    credential = ClientSecretCredential(sp.tenant_id, sp.client_id, sp.client_secret)
+    client = GraphServiceClient(credential, scopes=["https://graph.microsoft.com/.default"])
+    try:
+        deleted, delete_failed = await delete_done_temps(sp, client)
+        uploaded, upload_failed = await upload_temps(sp, client)
+    finally:
+        await credential.close()
+    return {"uploaded": uploaded, "deleted": deleted, "failed": upload_failed + delete_failed}
+
+
+def sync_temps():
+    """Upload temps that are waiting and delete the ones that aren't needed. Shares
+    _sync_lock with sync_to_sharepoint, so the two never run at once.
+    Returns counts, or None when it was skipped."""
+    if not is_configured() or not os.environ.get("SHAREPOINT_TEMP_DRIVE_ID", "").strip():
+        return None
+    if not _sync_lock.acquire(blocking=False):
+        return None                     # a sync is running; the next loop does the temps
+    try:
+        result = asyncio.run(_sync_temps())
+    finally:
+        _sync_lock.release()
+    if any(result.values()):
+        print(f"SharePoint temps: {result['uploaded']} uploaded, {result['deleted']} deleted"
+              + (f", {result['failed']} failed" if result["failed"] else ""))
+    return result
     
  
             
@@ -284,7 +345,9 @@ async def _tag_files(sp, client) -> tuple[int, int]:
 
 
 async def _sync(on_event) -> dict:
- 
+    from services.SharePoint import SharePointApi as sp       # reads the SHAREPOINT_* settings on import
+    from azure.identity.aio import ClientSecretCredential
+    from msgraph import GraphServiceClient
 
     credential = ClientSecretCredential(sp.tenant_id, sp.client_id, sp.client_secret)
     client = GraphServiceClient(credential, scopes=["https://graph.microsoft.com/.default"])

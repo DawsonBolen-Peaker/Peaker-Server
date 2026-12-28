@@ -13,7 +13,8 @@ from msgraph.generated.models.folder import Folder
 from system.db.dbfunctions.files import get_files_for_sharepoint
 
 drive_id = os.environ["SHAREPOINT_DRIVE_ID"]
-temp_drive_id = os.environ["SHAREPOINT_TEMP_DRIVE_ID"]
+# optional: without it there are no temps (sharepoint_manager.sync_temps skips them)
+temp_drive_id = os.environ.get("SHAREPOINT_TEMP_DRIVE_ID", "").strip()
 tenant_id = os.environ["SHAREPOINT_TENANT_ID"]
 client_id = os.environ["SHAREPOINT_CLIENT_ID"]
 client_secret = os.environ["SHAREPOINT_CLIENT_SECRET"]
@@ -61,22 +62,22 @@ async def upload_file(client, f: Path, parent_id: str = "root", name: str | None
 
 
 
-async def upload_temp(client, f: Path, name: str | None = None):
+async def upload_temp(client, f: Path, name: str | None = None) -> str:
+    """Upload f to the top of the temp library (as name when given). Returns its item id."""
     data = f.read_bytes()
     size = len(data)
-    path_item = f"/{name or f.name}:"
+    path_item = f"root:/{name or f.name}:"
 
     if size <= SMALL_LIMIT:
         item = await (
             client.drives.by_drive_id(temp_drive_id)
-            .items.by_drive_item_id(f"root:/{name or f.name}:")
+            .items.by_drive_item_id(path_item)
             .content.put(data)
         )
-        print(item.web_url)
-        return item
+        return item.id
 
     session = await (
-        client.drives.by_drive_id(drive_id)
+        client.drives.by_drive_id(temp_drive_id)
         .items.by_drive_item_id(path_item)
         .create_upload_session.post(CreateUploadSessionPostRequestBody())
     )
@@ -94,8 +95,12 @@ async def upload_temp(client, f: Path, name: str | None = None):
             },
         )
         last.raise_for_status()
-    print(last.json().get("webUrl"))
-    return last.json()
+    return last.json()["id"]
+
+
+async def delete_temp(client, spid: str):
+    """Delete one item from the temp library with a client that's already open."""
+    await client.drives.by_drive_id(temp_drive_id).items.by_drive_item_id(spid).delete()
 
 
 
