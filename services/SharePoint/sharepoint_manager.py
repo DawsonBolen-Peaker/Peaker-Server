@@ -14,21 +14,21 @@ from system.db.dbfunctions.files import (mark_file_sharepoint, files_to_tag, set
                                          mark_sharepoint_failed, sharepoint_upload_name)
 from system.db.dbfunctions.queries.queries import folders_not_on_sharepoint, files_not_on_sharepoint
 from system.paths import OUTPUT_DIR, file_path
+from system.db.dbfunctions.temps import get_temps_for_upload, get_temp_name_and_path, update_temp_status
 
-# Library columns the scan's tags go in (internal names; created as text
-# columns the first time if the library doesn't have them). Departments are
-# "; "-joined, e.g. "Engineering; Quality".
+from services.SharePoint import SharePointApi as sp 
+      
+from azure.identity.aio import ClientSecretCredential
+from msgraph import GraphServiceClient
+temp_drive_id = os.environ["SHAREPOINT_TEMP_DRIVE_ID"]
+
 DEPARTMENT_COLUMN = "Department"
 DOC_TYPE_COLUMN = "DocumentType"
-# Off for now: the app registration gets "access denied" on the library's
-# columns (it needs the Graph permission Sites.ReadWrite.All, plus
-# Sites.Manage.All to create the columns). Set to True once that's granted.
 TAGGING_ENABLED = False
 
 REQUIRED_ENV = ("SHAREPOINT_DRIVE_ID", "SHAREPOINT_TENANT_ID", "SHAREPOINT_CLIENT_ID", "SHAREPOINT_CLIENT_SECRET")
 
-# One sync at a time. A sync asked for while one runs isn't dropped: it sets
-# _sync_again, and the running sync does another pass when it finishes.
+
 _sync_lock = threading.Lock()
 _sync_again = threading.Event()
 MAX_SYNC_PASSES = 3
@@ -70,18 +70,10 @@ def _item_name(item):
     return getattr(item, "name", None)
 
 
-# How many times a top-level name clash is renamed around before giving up on
-# that item for this sync.
 MAX_RENAMES = 5
 
 
 async def _top_level_folder(sp, client, row, parent_sp):
-    """Find or create a top-level folder by its SharePoint name. Every root is
-    flattened onto the same SharePoint folder, so a folder found there under
-    that name may be another root's: then this one gets a new SharePoint name
-    (docs.db only; nothing on disk changes). A folder there that no docs.db row
-    owns is taken over, as for any folder (it is ours from an interrupted sync,
-    or one made by hand that the documents belong in)."""
     folder_id = int(row["folder_id"])
     name = row["sharepoint_name"] or row["name"]
     for _ in range(MAX_RENAMES):
@@ -136,14 +128,25 @@ async def _upload_folders(sp, client, on_event) -> tuple[int, int]:
             print(f"  SharePoint: FAILED folder {row['relpath']} - {e}")
     return done, failed
 
+# async def upload_temp(client, f: Path, name: str | None = None):
+async def upload_temps(client):
+    temps = get_temps_for_upload()
 
+    for t in temps:
+        try:
+            tnp = get_temp_name_and_path(t)
+            s = sp.upload_temp(client, Path(tnp["path"]), tnp["name"])
+            update_temp_status(t["temp_id"], "uploaded")
+            #we need to update the sharepoint id 
+
+        except Exception as e:
+            update_temp_status(t["temp_id"], "failed")
+    
+ 
+            
+  
+           
 async def _free_top_level_path(sp, client, row, path, parent_sp):
-    """A file directly inside a root lands in the SharePoint folder every root
-    is flattened onto, where an upload replaces whatever has its name. If that
-    name is another docs.db folder's or file's (there, or waiting to go up),
-    give it a new name first: on disk for Locomotive_Scans files, on SharePoint
-    only for files in the other roots (those are never renamed or moved).
-    Returns (path, name to upload as)."""
     name = sharepoint_upload_name(row["id"]) or path.name
     for _ in range(MAX_RENAMES):
         clash = name.casefold() in top_level_names_for(row["id"])
@@ -193,6 +196,21 @@ async def _upload_files(sp, client, on_event) -> tuple[int, int]:
                 print(f"  could not record the failure in docs.db: {e2}")
         on_event("sharepoint_progress", n, len(files))
     return done, failed
+
+
+
+
+
+
+
+
+
+# async def upload_to_temps(f):
+#     item = await sp.upload_file(client, path, parent_sp, name=name)
+
+
+
+
 
 
 async def _ensure_columns(sp, client) -> tuple[str, str]:
@@ -266,9 +284,7 @@ async def _tag_files(sp, client) -> tuple[int, int]:
 
 
 async def _sync(on_event) -> dict:
-    from services.SharePoint import SharePointApi as sp       # reads the SHAREPOINT_* settings on import
-    from azure.identity.aio import ClientSecretCredential
-    from msgraph import GraphServiceClient
+ 
 
     credential = ClientSecretCredential(sp.tenant_id, sp.client_id, sp.client_secret)
     client = GraphServiceClient(credential, scopes=["https://graph.microsoft.com/.default"])
@@ -294,13 +310,6 @@ def _never_tried() -> int:
 
 
 def sync_to_sharepoint(on_event=_no_events):
-    """Upload every tracked folder and scanned file that isn't on SharePoint yet.
-    Each pass takes the list of files when it starts, so a file marked scanned
-    while a pass runs (often the last file of a batch) would wait for the next
-    sync; another pass runs right away instead when that happened, or when a
-    sync was asked for during this one (up to MAX_SYNC_PASSES).
-    Returns counts, or None when SharePoint isn't configured or a sync is already
-    running (that sync then does one more pass)."""
     if not is_configured():
         print("SharePoint isn't set up in .env (SHAREPOINT_*); skipping upload.")
         return None

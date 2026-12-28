@@ -7,6 +7,9 @@ import pymupdf
 from azure.core.credentials import AzureKeyCredential
 from azure.ai.documentintelligence import DocumentIntelligenceClient
 from PIL import Image
+import math
+
+from pypdf import PdfReader, PdfWriter
 
 from system.db.dbfunctions.files import getDocsForIntel, update_ocr_service_intel, save_pages
 from system.paths import file_path
@@ -23,6 +26,11 @@ client = DocumentIntelligenceClient(
 )
 
 
+#this should cover virtually everything. If we have a 2k page tiff, then maybe i'll have to address it differently but still since I am allowing non pdf OCR, I Really should write this to not only allow pdf's
+
+
+
+
 def get_ink_pages(path):
     page_inks = []
     with pymupdf.open(path) as file:
@@ -31,6 +39,21 @@ def get_ink_pages(path):
             img = np.frombuffer(pix.samples, dtype=np.uint8)
             page_inks.append(round(float(np.mean(img < 128)), 4) if img.size else 0.0)
     return page_inks
+
+
+def get_pdf_size(path):
+    size = os.path.getsize(path)        
+    return (size / (1024 * 1024))
+
+def get_page_count(path):
+    with pymupdf.open(path) as doc:
+        return doc.page_count
+
+def split_pdf(path):
+    parts, writer = [], PdfWriter()
+    for pages in PdfReader(path):
+        buf = io.BytesIO()
+     
 
 
 def get_page_confidence_scores(path, result):
@@ -82,13 +105,9 @@ def doc_intel_scan(doc):
 #i'd like to take out potentially blank pages here 
 
 #lets set this every time so we don't have to contantly use pymupdf to read everypage
-
-
-
 MAX_LEFTOVER = 15    
 TILT_CUTOFF = 10     
 MIN_WORDS = 20       
-
 
 def split_angle(angle):
     """Split Azure's angle into (quarter_turns, leftover_tilt)."""
@@ -153,13 +172,10 @@ def fix_orientation(path, pages_info):
     return changed
 
 
-
-
 def analyze(path):
     with open(path, "rb") as f:
         return client.begin_analyze_document("prebuilt-read", body=f).result()
      
-
 def write_text_layer(path, result):
     """Strip the old OCR text and add Azure's text, then replace the file."""
     azure_pages = {p.page_number - 1: p for p in (result.pages or [])}
@@ -213,10 +229,90 @@ def process_and_write(doc):
         rows = get_page_confidence_scores(path, result)
 
     db_rows = [{k: v for k, v in r.items() if k not in ("angle", "words")} for r in rows]
-    save_pages(doc["uuid"], "doc_intel", db_rows)      # save_pages takes the file's uuid
+    save_pages(doc["uuid"], "doc_intel", db_rows)     
     write_text_layer(path, result)
     update_ocr_service_intel(doc["file_id"])
 
+
+
+
+
+
+#this will be for the use case of any files being sent to claude. I will have a ui guard eventually, but basically, we just make sure that the ocr_service is doc intel, if not we run these on them
+
+
+#not sure why i had this function, i am sure i planned to put an additional abstracted check gate logic
+
+# def process_file_intel(f):
+#     try:
+#         process_and_write(f)
+#     except Exception:
+#         log.exception("Doc Intel failed for file_id", f["file_id"])
+
+
+def split_pdf(path, ranges):
+    parts = []
+    with pymupdf.open(path) as src:
+        for start, end in ranges:
+            part = pymupdf.open()
+            part.insert_pdf(src, from_page=start, to_page=end)
+            parts.append(part.tobytes())
+            part.close()
+    return parts
+
+#ranges for if the pdf is over 2000 pages
+def get_ranges_page_count(pages, max_pages=2000):
+    sections = math.ceil(pages / max_pages)
+    cuts = [0] + [int(pages * i / sections) for i in range(1, sections)] + [pages]
+    
+    return [(cuts[i], cuts[i + 1] - 1) for i in range(sections)]
+
+
+def get_ranges_size(file):
+    file_size = get_pdf_size(file)
+    pages = get_page_count(file)
+    cuts = []
+    #just writing logic now but file size does return mb so i may need to convert
+    #Obviously it is 500 but 
+    max_size = 480
+    #we shoot for slightly less because apparantly it can change
+    num_chunks = math.ceil(file_size / max_size)
+    curr_size = 0
+    target_chunk_size = file_size / num_chunks
+
+    for index, page in enumerate(file):
+        curr_size += len(page.read_contents())
+        for img in page.get_images(full=True):
+            curr_size += len(file.xref_stream_raw(img[0])) / (1024 * 1024)
+
+            if(curr_size >= target_chunk_size):
+                cuts.append(index)
+                curr_size = 0     
+    return cuts
+
+
+def split_document(path):
+    by_pages = get_ranges_page_count(get_page_count(path))
+    by_size = get_ranges_size(path)
+    ranges = by_pages if len(by_pages) >= len(by_size) else by_size
+    return split_pdf(ranges)
+
+
+def run_ocr(path):
+    if get_page_count(path) <= 2000:
+        sections = split_pdf(path)
+        for s in sections:
+            process_and_write(s)
+    elif get_pdf_size(path) > 500:
+        sections = split_pdf(path)
+        for s in sections:
+            process_and_write(s)
+    else:
+        process_and_write(path)
+
+
+#need to add threading lock if i want this automated 
+#i would also need to use the root_folder_id to get the full path
 
 def process_files():
     new_files = getDocsForIntel()
@@ -233,14 +329,3 @@ def process_files():
 
     if failed:
         print(f"{len(failed)} of {len(new_files)} files failed; see log")
-
-
-
-#this will be for the use case of any files being sent to claude. I will have a ui guard eventually, but basically, we just make sure that the ocr_service is doc intel, if not we run these on them
-
-
-def process_file_intel(f):
-    try:
-        process_and_write(f)
-    except Exception:
-        log.exception("Doc Intel failed for file_id", f["file_id"])

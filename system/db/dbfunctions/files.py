@@ -214,6 +214,9 @@ def add_new_items() -> list[str]:
     return added
 
 
+
+
+
 def requeue_failed(conn) -> int:
     """Put failed files back with the unscanned ones, so the next run sends them
     again. Their error stays on the row, so the list can say they failed last time."""
@@ -427,3 +430,14 @@ def mark_failed(file_id: str, error: str) -> None:
 
 
 
+def get_file_path_by_id(id):
+    with connect() as conn:
+        row = conn.execute("SELECT relpath, root_folder, root_folder_id FROM files WHERE file_id = ?",
+                           (id)).fetchone()
+
+        return file_path(row) if row else None
+      
+
+     
+        
+   

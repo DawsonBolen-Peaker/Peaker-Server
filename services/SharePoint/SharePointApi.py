@@ -13,6 +13,7 @@ from msgraph.generated.models.folder import Folder
 from system.db.dbfunctions.files import get_files_for_sharepoint
 
 drive_id = os.environ["SHAREPOINT_DRIVE_ID"]
+temp_drive_id = os.environ["SHAREPOINT_TEMP_DRIVE_ID"]
 tenant_id = os.environ["SHAREPOINT_TENANT_ID"]
 client_id = os.environ["SHAREPOINT_CLIENT_ID"]
 client_secret = os.environ["SHAREPOINT_CLIENT_SECRET"]
@@ -23,8 +24,6 @@ CHUNK = 5 * 1024 * 1024
 
 
 async def upload_file(client, f: Path, parent_id: str = "root", name: str | None = None):
-    """Upload f under parent_id, as name when given (a file outside Locomotive_Scans
-    can have a different name on SharePoint than on disk), else as its own name."""
     data = f.read_bytes()
     size = len(data)
     path_item = f"{parent_id}:/{name or f.name}:"
@@ -59,6 +58,46 @@ async def upload_file(client, f: Path, parent_id: str = "root", name: str | None
         last.raise_for_status()
     print(last.json().get("webUrl"))
     return last.json()
+
+
+
+async def upload_temp(client, f: Path, name: str | None = None):
+    data = f.read_bytes()
+    size = len(data)
+    path_item = f"/{name or f.name}:"
+
+    if size <= SMALL_LIMIT:
+        item = await (
+            client.drives.by_drive_id(temp_drive_id)
+            .items.by_drive_item_id(f"root:/{name or f.name}:")
+            .content.put(data)
+        )
+        print(item.web_url)
+        return item
+
+    session = await (
+        client.drives.by_drive_id(drive_id)
+        .items.by_drive_item_id(path_item)
+        .create_upload_session.post(CreateUploadSessionPostRequestBody())
+    )
+    url = session.upload_url
+    last = None
+    for start in range(0, size, CHUNK):
+        chunk = data[start:start + CHUNK]
+        last = requests.put(
+            url,
+            timeout=300,            
+            data=chunk,
+            headers={
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {start}-{start + len(chunk) - 1}/{size}",
+            },
+        )
+        last.raise_for_status()
+    print(last.json().get("webUrl"))
+    return last.json()
+
+
 
 
 async def create_folder(client, folder_name: str, parent_id: str = "root"):
@@ -129,6 +168,21 @@ async def delete_from_sharepoint_by_id(spid: str):
         await client.drives.by_drive_id(drive_id).items.by_drive_item_id(spid).delete()
     finally:
         await credential.close()
+
+
+async def delete_from_temp_sp(spid: str):
+    credential = ClientSecretCredential(
+        tenant_id, client_id, client_secret
+    )
+    client = GraphServiceClient(
+        credential,
+        scopes=["https://graph.microsoft.com/.default"]
+    )
+    try:
+        await client.drives.by_drive_id(temp_drive_id).items.by_drive_item_id(spid).delete()
+    finally:
+        await credential.close()    
+
 
 
 #I have decided to work on this in a seperate workflow to test then i will implement here
